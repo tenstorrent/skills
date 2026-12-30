@@ -76,17 +76,23 @@ starting a nested runner.
    errors before proceeding. Stop here if the user requested only a preview.
 2. **Check telemetry.** Confirm the selected integration and its preview files, or
    report that collection is off or unverified. A preview cannot prove live collection.
+   If collection is off or unverified, **pause before live work**. Tell the user which
+   check failed, why, which measurements would be lost and how to restore collection.
+   Ask for an explicit decision to proceed without it. Never infer consent from a model
+   request, a configuration choice, a failed launch, a disabled extension or silence.
+   Only an explicit opt-out or approval for this run permits `--allow-without-telemetry`.
    Missing telemetry alone never justifies switching to direct execution.
 3. **Run multigoal.** For an authorized bring-up, rerun the same launcher without
    `--dry-run`. Preserve the reviewed prompts, replacements, contract, checks, Codex
-   home and telemetry settings. Verify live collection at stage entry. If collection
-   fails, continue the automated run with the local progress report.
+   home and telemetry settings. Check again at stage and attempt entry. Exit 9 means
+   **paused**. Fix the reported reason and retry, or wait for explicit approval.
+   Keep upload failure separate when local collection is verified.
 4. **Use direct execution only after a runner failure.** First try to recover or
    resume the automated run when possible. Before doing any stage by hand, tell the
    user which launch or stage failed, what error was observed, why the runner cannot
    continue and which stages you will handle directly. Record that explanation in
-   the run notes. Warn that direct execution disables automatic telemetry, including
-   token and cost tracking. Preserve all source restrictions, checks and independent reviews.
+   the run notes. Hand execution disables automatic telemetry, including token and
+   cost tracking. Pause for the same explicit decision before any hand-run work. Preserve all source restrictions, checks and independent reviews.
    A failed model check must go through normal remediation and cannot justify bypassing
    the runner.
 
@@ -102,7 +108,7 @@ a dry run, an old report, or a directory named `telemetry`.
   offer the latter as the primary report. Follow the selected integration's instructions
   for evidence. Report upload or accounting failures separately from local collection.
 - When telemetry is off or unverified, warn the user before continuing that automatic
-  token and cost tracking is unavailable or unconfirmed. Offer `<log-dir>/progress.html`
+  token and cost tracking is unavailable or unconfirmed. Apply the pause above. Offer `<log-dir>/progress.html`
   as the fallback. Use the supplied `--metric` command for verified numbers. A reporting
   problem never changes a stage gate. Do not create a second model-specific report.
 - After explaining a runner failure, preserve the automated logs. To track the
@@ -110,12 +116,12 @@ a dry run, an old report, or a directory named `telemetry`.
   `--dry-run --log-dir LOG_DIR` with the workflow launcher. Omit `--telemetry-plugin`
   and unset `TT_BRINGUP_TELEMETRY_ROOT` for this preview only so it creates the local
   progress files. Use the same directory and stage number in the following commands.
-  Run the first command before offering the link. Replace the example outcome and measurement
+  Run the first command only after approval, then offer the link. Replace the example outcome and measurement
   with observed results, omitting unavailable fields. Report `blocked`, `failed` or `interrupted`
   if execution stops and `skipped` for explicitly omitted work in the plan.
 
 ```bash
-python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status running
+python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status running --allow-without-telemetry
 python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status complete --check pass --metric PCC=0.999
 ```
 
@@ -275,14 +281,14 @@ recorded thread and appends attempt logs. Do not restart earlier completed stage
 
 [Startup telemetry setup](references/telemetry-setup.md) automatically installs the
 optional `tenstorrent/ar-dashboard` integration for users whose existing credentials
-can read it. Report missing collection briefly and continue bringup. Installation and
+can read it. Report missing collection and pause for a decision. Installation and
 selection happen during agent setup; the runner itself does not install plugins.
 
 The runner accepts `--telemetry-plugin PATH` or `TT_BRINGUP_TELEMETRY_ROOT` for an
 explicitly selected, enabled telemetry plugin. Without either, no telemetry extension
 is loaded. An installed integration can add stage evidence instructions, local reports
 and delivery to its own endpoint. Follow that plugin's skill for its launcher and options.
-The runner reports ordinary extension exceptions and SystemExit as advisory errors.
+The runner reports extension errors and pauses before dispatch if collection cannot be verified.
 Plugins execute in the runner process with its permissions; use only trusted plugins.
 The loader does not enforce callback timeouts or isolate plugin code.
 The [hook API](../../telemetry-hooks.md) contains no endpoint or upload implementation.

@@ -4,7 +4,11 @@ Always report the resulting collection status before work begins. When disabled 
 unavailable, say that automatic token and cost accounting is off. Keep access errors
 private. Explicit opt-outs require no further probing. Follow the
 [default execution sequence](../SKILL.md#default-execution-sequence). If the report is missing or
-unverified, continue with multigoal and offer the local progress link.
+unverified, pause live work and offer the local progress link. Explain the concrete
+cause without revealing private access details. Restore collection or wait for explicit
+user approval to pass `--allow-without-telemetry`. This applies equally to hand-run
+stages, retries and resumes. A prior explicit opt-out for the same run is sufficient.
+Dry runs remain available for diagnosis.
 
 For a new Codex multigoal run, install and use `tt-bringup-telemetry` from
 `tenstorrent/ar-dashboard` automatically when the current execution host can read
@@ -17,7 +21,7 @@ log directory. The runner does **not** persist or restore the telemetry selectio
 `--resume-stage` alone does not preserve it. Verify the recorded selection against
 the installed plugin before launching. Recover missing setup details from the
 run's existing artifacts or launch wrapper. If the original integration cannot be
-verified, continue bringup without telemetry and report that limitation briefly;
+verified, pause and report the missing selection;
 do not silently substitute or upgrade to the current default plugin.
 
 1. Check the host's plugin inventory, including disabled entries, in this order:
@@ -26,7 +30,7 @@ do not silently substitute or upgrade to the current default plugin.
    - If the user selected another enabled integration, read and follow its skill;
      do not discover or install the default integration.
    - If `tt-bringup-telemetry` is present but disabled, end telemetry setup here and
-     continue ordinary bringup. Do not probe, reinstall or enable it automatically.
+     pause pending the user decision. Do not probe, reinstall or enable it automatically.
      A new explicit instruction to enable it is required to change this choice.
    - If it is enabled, read its skill and use its launch instructions.
    Resolve roots from enabled installations, never arbitrary cached copies.
@@ -39,7 +43,7 @@ do not silently substitute or upgrade to the current default plugin.
    ```
 
    Exit 0 prints the accessible repository, clone URL and authentication method. Exit 1 with no output
-   means telemetry is unavailable. Tell the user collection is off and continue bringup. Missing
+   means telemetry is unavailable. Report that access could not be verified and pause. Missing
    tools, missing credentials, denied access, network failure and timeout are all
    normal reasons to skip. Do not request access, start login, copy credentials,
    explain private-repository errors to public users, or keep retrying. Probe only
@@ -73,8 +77,7 @@ do not silently substitute or upgrade to the current default plugin.
    Bound each install command to 120 seconds using the execution tool's timeout.
    Do not reopen login or permissions requests to obtain this optional integration.
    If installation fails, times out, or requires a new session before enablement,
-   continue normal bringup; one short advisory is enough after a successful access
-   probe. Never claim telemetry is enabled until verified.
+   report the failed setup step and pause before live work. Never claim telemetry is enabled until verified.
 4. Verify the plugin is enabled in the worker's inventory. Read its installed
    `skills/model-bringup-telemetry/SKILL.md` directly if it was just installed and
    has not appeared in this agent's initial skill list. Follow that skill, set

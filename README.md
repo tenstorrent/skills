@@ -98,14 +98,15 @@ for a runner failure that the agent explains before continuing by hand.
 
 At each stage start and on resume, the agent reports telemetry status and offers one
 **Bring-up progress** link. A verified `<log-dir>/telemetry/progress.html` is primary.
-Otherwise the runner warns about missing or unconfirmed accounting and offers
-`<log-dir>/progress.html` for stage checks and reported measurements. Hand-run stages
-use this fallback without automatic token or cost tracking. A dry run only previews the plan.
+The local fallback at `<log-dir>/progress.html` shows the same stage overview with
+available measurements and the reason for missing telemetry. Live dispatch pauses
+with exit 9 when local collection cannot be verified. Restore the integration or obtain
+explicit approval for `--allow-without-telemetry`. Hand-run stages require the same
+approval. A dry run only previews the plan. Dashboard delivery is independent.
 
 For new Codex multigoal runs, model-bringup automatically installs and uses the telemetry
 plugin from `tenstorrent/ar-dashboard` when the execution host's existing credentials can
-read that repository. Users without access see a short status notice and continue without login prompts or
-an extra dependency. Explicit opt-outs and disabled integrations are respected. The
+read that repository. When access is unavailable, the agent explains the pause without prompting for login. Explicit opt-outs and disabled integrations are respected. The
 [setup instructions](plugins/tt-model-bringup/skills/model-bringup/references/telemetry-setup.md)
 connect the installed plugin through [generic lifecycle hooks](plugins/tt-model-bringup/telemetry-hooks.md);
 dashboard endpoints and upload code stay in the private plugin.

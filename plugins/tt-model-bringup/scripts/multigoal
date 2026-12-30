@@ -339,9 +339,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--summary")
     parser.add_argument("--service-tier")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--allow-without-telemetry", action="store_true",
+                        help="Use only with explicit user approval to proceed if local telemetry is unavailable.")
     parser.add_argument("--telemetry-plugin", type=pathlib.Path,
                         default=os.environ.get("TT_BRINGUP_TELEMETRY_ROOT") or None,
-                        help="Explicit optional telemetry plugin root; disabled when unset.")
+                        help="Trusted plugin root. Live work pauses if local telemetry cannot be verified.")
     args = parser.parse_args()
     args.config = with_shell_profile_default(args.config)
     if args.start_index < 1:
@@ -764,6 +766,8 @@ def tracked_goal(function):
         if telemetry is None:
             return function(*positional, **keyword)
         kind = values["attempt_kind"]
+        args = values["args"]
+        before = telemetry_revision(args._run_dir) if getattr(args, "_telemetry_report", None) else None
         telemetry.safe_hook("begin_attempt", values["output_log"], kind, values.get("thread_id"))
         if kind != "resume":
             callback = values.get("on_thread_started")
@@ -774,6 +778,8 @@ def tracked_goal(function):
             values["on_thread_started"] = started
         status = "interrupted"
         try:
+            if before is not None:
+                verify_collection(args, before, stage=args._stage_index, attempt=True)
             result = function(**values)
             status = result[0]
             return result
@@ -806,6 +812,25 @@ def show_progress(args, status, report):
         print(f"BRING-UP PROGRESS: {report}", file=sys.stderr, flush=True)
 
 
+class TelemetryPause(Exception):
+    """Exit before the next model goal, preserving the existing run."""
+
+
+def verify_collection(args, before, stage=None, attempt=False):
+    previous = args._telemetry_report
+    report = None
+    if args._telemetry is not None:
+        try:
+            report = telemetry_report(args._run_dir, before, args.dry_run, stage=stage, attempt=attempt)
+        except ValueError as exc:
+            args._telemetry_reason = str(exc)
+    args._telemetry_report = report
+    if stage is None or report != previous or not report:
+        setup_progress(args, args._run_dir, args._progress_model, stage or args.resume_stage)
+    if not report and not args.dry_run and not args.allow_without_telemetry:
+        raise TelemetryPause
+
+
 def setup_progress(args, log_dir, model, resume):
     """Offer a single report and distinguish collection from an installed extension."""
     report = args._telemetry_report
@@ -821,7 +846,19 @@ def setup_progress(args, log_dir, model, resume):
             status = "WARNING: Telemetry OFF. No automatic token or cost accounting."
         else:
             status = "WARNING: Telemetry report unverified. Token and cost accounting unconfirmed."
-        args._progress = Progress.plan(log_dir, model, args.prompt_files, args.start_index, resume, args.dry_run)
+        status += " " + args._telemetry_reason
+        if not args.allow_without_telemetry:
+            status += (" Live execution will pause." if args.dry_run else " PAUSED before the next goal.")
+            status += (" Select the enabled plugin with --telemetry-plugin or TT_BRINGUP_TELEMETRY_ROOT, "
+                       "or ask the user before using --allow-without-telemetry.")
+        if args._progress is None:
+            args._progress = Progress.plan(log_dir, model, args.prompt_files, args.start_index, resume, args.dry_run)
+        if not args.dry_run and not args.allow_without_telemetry:
+            args._progress.state["status"] = "paused"
+        if getattr(args, "_stage_index", None) is not None:
+            args._progress.active = args._stage_index
+            row = args._progress.state["stages"][str(args._stage_index)]
+            row["status"] = "running" if args.allow_without_telemetry else "paused"
         args._progress.state["telemetry"] = status
         report_event(args, "publish", True)
         if args._progress:
@@ -830,7 +867,11 @@ def setup_progress(args, log_dir, model, resume):
     if report:
         selected = "telemetry" if args._telemetry_report else "local"
         try:
-            append_manifest(log_dir / "manifest.txt", [f"progress_report={selected}"])
+            append_manifest(log_dir / "manifest.txt", [
+                f"progress_report={selected}",
+                f"allow_without_telemetry={args.allow_without_telemetry}",
+                f"telemetry_reason={args._telemetry_reason if not args._telemetry_report else 'verified'}",
+            ])
         except OSError as exc:
             print(f"Could not record progress report: {exc}", file=sys.stderr)
 
@@ -1588,7 +1629,9 @@ def main() -> int:
         except (ContractError, OSError) as exc:
             print(f"Model bring-up rejected: {exc}", file=sys.stderr)
             return 2
-    codex_bin = (args.codex_bin or "codex") if args.dry_run else resolve_codex_bin(args.codex_bin)
+    # A missing optional app-server package must not obscure the telemetry pause.
+    preview_or_paused = args.dry_run or (not args.telemetry_plugin and not args.allow_without_telemetry)
+    codex_bin = (args.codex_bin or "codex") if preview_or_paused else resolve_codex_bin(args.codex_bin)
     if args.resume_stage is None:
         write_manifest_header(manifest, repo, home, codex_bin, args, replacements, model_dir)
         if contract_path is not None:
@@ -1605,6 +1648,9 @@ def main() -> int:
             raise SystemExit("Missing packaged skills: " + ", ".join(missing))
 
     args._telemetry = args._telemetry_report = args._progress = None
+    args._run_dir = log_dir
+    args._telemetry_reason = ("No plugin selected. Installation alone does not attach it to this runner."
+                              if not args.telemetry_plugin else "The selected plugin returned no collector.")
     if args.dry_run and args.resume_stage is not None:
         # A factory may rewrite the live run record. Never launch one for a resume preview.
         args._preview_report = saved_report(log_dir, manifest_values)
@@ -1615,14 +1661,20 @@ def main() -> int:
     else:
         before = telemetry_revision(log_dir)
         args._telemetry = load_telemetry(
-            args.telemetry_plugin, log_dir=log_dir, repo=repo, args=args, env=env,
+            args.telemetry_plugin, on_error=lambda reason: setattr(args, "_telemetry_reason", reason),
+            log_dir=log_dir, repo=repo, args=args, env=env,
             codex_bin=codex_bin, hf_model=replacement_value(replacements, "HF_MODEL"),
         )
-        if args._telemetry is not None:
-            args._telemetry_report = telemetry_report(log_dir, before, args.dry_run)
-        model = (replacement_value(replacements, "MODEL_NAME") or replacement_value(replacements, "HF_MODEL")
-                 or manifest_values.get("hf_model") or model_dir or "Model bring-up")
-        setup_progress(args, log_dir, model, args.resume_stage)
+        args._progress_model = (
+            replacement_value(replacements, "MODEL_NAME") or replacement_value(replacements, "HF_MODEL")
+            or manifest_values.get("hf_model") or model_dir or "Model bring-up"
+        )
+        try:
+            verify_collection(args, before)
+        except TelemetryPause:
+            if args._telemetry is not None:
+                args._telemetry.close()
+            return 9
 
     if args.dry_run:
         client: AppServerClient | None = None
@@ -1643,9 +1695,9 @@ def main() -> int:
             if code != 0:
                 return code
         print(
-            "Plan validated. No stages executed. For an authorized bring-up, check telemetry and "
-            "rerun the same launcher without --dry-run. Only run stages directly after explaining "
-            "to the user why the runner failed and cannot resume.",
+            "Plan validated. No stages executed. Before rerunning without --dry-run, check telemetry. "
+            "Pause if collection cannot be verified unless the user explicitly approved the fallback. "
+            "Hand execution also requires explaining why the runner failed and cannot resume.",
             file=sys.stderr,
         )
         return 0
@@ -1680,13 +1732,11 @@ def main() -> int:
             for index, prompt_path in enumerate(args.prompt_files, start=args.start_index):
                 if args.resume_stage is not None and index < args.resume_stage:
                     continue
+                args._stage_index = index
                 if telemetry is not None:
                     before = telemetry_revision(log_dir)
                     telemetry.safe_hook("begin_stage", index)
-                    report = telemetry_report(log_dir, before, False, stage_start=True)
-                    if report != args._telemetry_report:
-                        args._telemetry_report = report
-                        setup_progress(args, log_dir, model, index)
+                    verify_collection(args, before, stage=index)
                 args._stage_result = ("interrupted", "")
                 code = run_audited_stage(
                     client, args, repo, log_dir, manifest, index, prompt_path, replacements, manifest_values
@@ -1699,8 +1749,16 @@ def main() -> int:
                     return code
 
         run_status = "complete"
+    except TelemetryPause:
+        run_status = "stopped"
+        if not read_manifest(manifest).get(f"stage_{index}_thread_id"):
+            append_manifest(manifest, [f"stage_{index}_thread_id="])
+        print(f"PAUSED at stage {index}. Retry with --log-dir {log_dir} --resume-stage {index}.",
+              file=sys.stderr, flush=True)
+        return 9
     finally:
-        report_event(args, "finish", run_status)
+        if args._progress is None or args._progress.state["status"] != "paused":
+            report_event(args, "finish", run_status)
         if telemetry is not None:
             telemetry.safe_hook("end_stage", "interrupted")
             try:

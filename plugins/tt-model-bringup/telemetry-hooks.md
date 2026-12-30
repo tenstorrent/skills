@@ -40,7 +40,11 @@ The entrypoint is loaded as a package so relative imports work, and exports
 
 A `safe(method, *args, **kwargs)` dispatcher may implement its own locking and error
 handling. The runner also catches `Exception` and `SystemExit` from loading, the
-factory and callbacks, prints a warning to stderr, and continues. Callback dispatch
+factory and callbacks and reports errors on stderr. Live execution pauses with exit 9
+unless local telemetry is verified or the user approves `--allow-without-telemetry`.
+The runner checks fresh run.json and progress.html files at startup and a fresh
+running record on stage and attempt entry. When a stages array is present, its active
+stage and latest attempt must match. Dashboard delivery is independent. Callback dispatch
 uses the runner's `safe_hook` wrapper.
 Invalid instruction return types are ignored. This is exception handling, not process
 isolation: a hanging callback can stall the runner, and a plugin can mutate shared

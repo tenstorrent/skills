@@ -51,22 +51,38 @@ def telemetry_revision(directory: Path) -> dict:
     return stamps
 
 
-def telemetry_report(directory: Path, previous: dict, dry_run: bool, *, stage_start=False) -> Path | None:
-    """Check both files on launch. The HTML stays stable during live stage updates."""
+def telemetry_report(directory: Path, previous: dict, dry_run: bool, *, stage=None, attempt=False) -> Path:
+    """Verify local collection at the boundary before dispatching work."""
     current = telemetry_revision(directory)
-    if len(current) != 2 or current["run.json"] == previous.get("run.json"):
-        return None
-    if not stage_start and current["progress.html"] == previous.get("progress.html"):
-        return None
+    for name in ("run.json", "progress.html"):
+        if name not in current:
+            raise ValueError(f"telemetry/{name} is missing, empty or unreadable")
+        if (name == "run.json" or stage is None) and current[name] == previous.get(name):
+            raise ValueError(f"telemetry/{name} was not updated")
     root = directory.resolve() / "telemetry"
     try:
         state = json.loads((root / "run.json").read_text(encoding="utf-8"))
-        if (isinstance(state, dict) and state.get("run_id")
-                and state.get("status") == ("dry-run" if dry_run else "running")):
-            return root / "progress.html"
-    except (OSError, ValueError):
-        pass
-    return None
+    except (OSError, ValueError) as exc:
+        raise ValueError("telemetry/run.json is unreadable or invalid JSON") from exc
+    if not isinstance(state, dict) or not state.get("run_id"):
+        raise ValueError("telemetry/run.json has no run ID")
+    expected = "dry-run" if dry_run else "running"
+    if state.get("status") != expected:
+        raise ValueError(f"telemetry/run.json status must be {expected}, got {state.get('status')!r}")
+    # A heartbeat alone must not satisfy the stage check for integrations with stage records.
+    if stage is not None and "stages" in state:
+        rows = state["stages"]
+        if not isinstance(rows, list):
+            raise ValueError("telemetry/run.json has invalid stages")
+        row = next((r for r in rows if isinstance(r, dict) and r.get("index") == stage), {})
+        if row.get("status") not in ("active", "running"):
+            raise ValueError(f"telemetry did not activate stage {stage}")
+        if attempt:
+            attempts = row.get("attempts")
+            if not (isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict)
+                    and attempts[-1].get("status") in ("active", "running")):
+                raise ValueError(f"telemetry did not record the attempt for stage {stage}")
+    return root / "progress.html"
 
 
 def _now() -> str:
@@ -183,6 +199,8 @@ def main():
     parser.add_argument("--stage", required=True, type=int)
     parser.add_argument("--status",
                         choices=("running", "complete", "skipped", "blocked", "failed", "interrupted"))
+    parser.add_argument("--allow-without-telemetry", action="store_true",
+                        help="Confirm explicit user approval to start a hand-run stage without accounting.")
     parser.add_argument("--check", default="", help="Actual check outcome, if available")
     parser.add_argument("--metric", type=metric, action="append", default=[], metavar="LABEL=VALUE")
     args = parser.parse_args()
@@ -201,11 +219,15 @@ def main():
         if args.status == "running":
             if args.metric or args.check:
                 parser.error("start the stage before reporting measurements or checks")
-            print("WARNING: Telemetry OFF for hand-run stages. No automatic token or cost accounting.",
-                  file=sys.stderr)
+            reason = ("Telemetry OFF. Hand-run stages bypass multigoal collection. "
+                      "Automatic token and cost accounting is unavailable.")
+            if not args.allow_without_telemetry:
+                parser.error("PAUSED. " + reason + " Ask the user before using --allow-without-telemetry.")
+            report.state["telemetry"] = reason
+            print(reason, file=sys.stderr)
             report.begin(args.stage)
             return
-        if report.state["status"] == "dry-run" and args.status != "skipped":
+        if rows[str(args.stage)]["status"] not in {"running", "resuming", "remediating", "checking"} and args.status != "skipped":
             parser.error("start the stage with --status running first")
         report.end(args.stage, args.status, args.check, dict(args.metric))
         if args.status in {"blocked", "failed", "interrupted"}:

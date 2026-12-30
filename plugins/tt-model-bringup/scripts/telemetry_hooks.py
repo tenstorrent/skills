@@ -28,14 +28,14 @@ class GuardedTelemetry:
                 raise TypeError("instructions must return text or None")
             return result
         except (Exception, SystemExit) as exc:
-            print(f"telemetry: {method}: {exc}; bringup continues", file=sys.stderr)
+            print(f"telemetry: {method}: {exc}", file=sys.stderr)
             return None
 
     def close(self):
         self.safe_hook("close")
 
 
-def load_telemetry(root: Path | None, **context):
+def load_telemetry(root: Path | None, *, on_error=None, **context):
     """Execute the explicitly selected plugin; the caller must trust its code.
 
     telemetry.json declares {"api_version": 1, "entrypoint": "relative/file.py"}.
@@ -65,5 +65,7 @@ def load_telemetry(root: Path | None, **context):
         spec.loader.exec_module(module)
         return GuardedTelemetry(module.create(**context))
     except (Exception, SystemExit) as exc:
-        print(f"telemetry: extension unavailable: {exc}; bringup continues", file=sys.stderr)
+        if on_error:
+            on_error(f"Telemetry plugin could not load ({type(exc).__name__}). Check telemetry.json and the plugin installation.")
+        print(f"telemetry: extension unavailable: {exc}", file=sys.stderr)
         return None

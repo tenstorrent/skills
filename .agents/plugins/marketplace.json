@@ -51,7 +51,7 @@
         "authentication": "ON_INSTALL"
       },
       "category": "Developer Tools",
-      "description": "TTNN bring-up for text and computer vision, plus experimental functional multimodal and vision-language-action workflows. Vision checks task evaluation units and reducers against the declared protocol. Includes local HTML progress, source audits and stage recovery. Requires tt-autodebug."
+      "description": "TTNN bring-up for text and computer vision, plus experimental functional multimodal and vision-language-action workflows. Vision checks task evaluation units and reducers against the declared protocol. Includes local HTML progress, source audits, stage recovery and a pause when telemetry cannot be verified. Requires tt-autodebug."
     },
     {
       "name": "tt-metal-qb2-model-bringup",
