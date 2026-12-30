@@ -27,7 +27,7 @@ def meter(name: str, who: str):
 def metered(cfg: dict, a: dict) -> bool:
     """Is this turn's legwork counted, and sent to a hosted model past a limit? Not where none can take it, nor after `ttp2 do --off`."""
     return (a["role"] == "stream" and a["engine"] == "claude" and "opus" in (a.get("model") or "opus") and cfg.get("hosted", True)
-            and route.pick("mechanical")[0]["engine"] == "tt")
+            and bool(route.plain()))
 
 
 def reader(cfg: dict, a: dict) -> dict | None:
@@ -36,11 +36,11 @@ def reader(cfg: dict, a: dict) -> dict | None:
     said, age = [m for m in a["inbox"] if m.get("reader")], store.now() - a.get("warm", 0)
     rest = [m for m in a["inbox"] if m["from"] != "ttp2" or not (m.get("quiet") or m["text"].startswith("Wait "))]
     reads, limit = ("work", 600) if rest else ("wake", 300)
-    if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or not cfg.get("hosted", True) or len(said) >= 5 or 3000 < age < 3600
+    if (a["engine"] != "claude" or not a.get("started") or not cfg.get("hosted", True) or len(said) >= 5 or 3000 < age < 3600
             or rest and all(m.get("quiet") for m in rest) or store.side(store.woke_by(a["inbox"])) == "opus" or not all(m["from"] in store.agents(cfg["name"]) and "for" not in m for m in rest)):
         return None
-    spec, size = route.pick("mechanical")[0], a.get("ctx", 0) * 1.45 + 20_000           # hosted tokenizers count up to 1.4 times Claude's
-    return spec | {"reader": reads, "timeout": limit} if spec["engine"] == "tt" and size < route.hosted(route.load(), spec["model"]).get("context", 0) and next(bridge.line(spec["model"], size), None) else None
+    spec, size = route.plain(), a.get("ctx", 0) * 1.45 + 20_000           # hosted tokenizers count up to 1.4 times Claude's
+    return spec | {"reader": reads, "timeout": limit} if spec and size < route.hosted(route.load(), spec["model"]).get("context", 0) and next(bridge.line(spec["model"], size), None) else None
 
 
 def grab(path, how: int):
@@ -126,7 +126,7 @@ def work(t: dict) -> dict:
     out, paid = {"end": "no room", "text": "No hosted model can take work now.", "tries": 0}, lot(t)
     for n in (1, 2):
         if not a:
-            if (spec := n == 1 and paid or route.pick("mechanical", skip)[0])["engine"] != "tt" and spec is not paid:
+            if not (spec := n == 1 and paid or route.plain(skip)):
                 break
             a = {"role": "do", "session": str(uuid.uuid4()), "started": False, **spec}
         r = attempt(t, a, prompt)

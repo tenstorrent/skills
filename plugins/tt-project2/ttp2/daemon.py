@@ -73,37 +73,9 @@ def machine_turns() -> list[dict]:
     return [m for n in store.local() for m in running_turns(n)]
 
 
-def off_hosted(name: str, a: dict, why: str, failed: bool = False) -> str:
-    """Move a stream off its hosted model: to what it ran on before, else to its class's next model (failed turn: the class default). '' if none."""
-    model, classes, klass = a.get("model") or route.load()["tt"]["default"], route.load()["classes"], a.get("class")
-    fits = lambda s: s and s["model"] != model and ("fable" not in (s["model"] or "").lower() or a.get("ordered"))  # noqa: E731 - Fable only on the user's order
-    spec, how = ((a["home"], "what it ran on before") if fits(a.get("home")) else (classes.get(klass) or classes["code"], "class default") if failed
-                 else route.pick(klass or "code", {model}))
-    if not fits(spec):
-        return ""
-    engine.hand_over(a, spec, f" ({why})")
-    if spec["engine"] != "tt":
-        bridge.event("paid", model, to=spec["model"], who=f"{name}/{a.get('name')}", why=why[:300])
-    return f"moved from {model} to {spec['engine']}:{spec['model']}, {'same' if a.get('moved_kept') else 'new'} session ({how}): {why}"
-
-
-def tt_hold(cfg: dict, a: dict) -> str:
-    """Why a hosted-model (engine tt) turn may not start now; '' if it may."""
-    if a.get("engine") != "tt":
-        return ""
-    if why := route.reserved().get(model := a.get("model") or route.load()["tt"]["default"]):
-        why = f"its model is reserved ({why})"
-    elif not next(bridge.line(model), None):      # with a backup the turn starts: the bridge hands it each call
-        why = "no hosted model can take it now: " + "; ".join(f"{m} {o['why']}" for m, o in bridge.state().get("out", {}).items())[:400]
-    if why:                                       # a stream goes on with another model, not wait out the hour
-        return a.get("role") == "stream" and off_hosted(cfg.get("name", ""), a, why) or f"held: {why}"
-    n, cap = sum(m["engine"] == "tt" for m in machine_turns()), bridge.turns_max()
-    return f"held: {n} tt turns run on this machine, at most {cap}" if n >= cap else ""
-
-
 def claude_hold(a: dict) -> str:
     """Claude's whole account is out (org spend limit, ended sign-in): Claude turns on this machine wait and one tries every 15 min, or at
-    once when the sign-in file has changed since the last try (the user signed in); hosted ones go on."""
+    once when the sign-in file has changed since the last try (the user signed in); hosted work goes on."""
     if a.get("engine") == "claude" and (lim := store.read_json(p := store.home() / LIMIT)):
         if any(m["engine"] == "claude" and store.now() - 120 > m["started"] > lim["since"] for m in machine_turns()):
             account_limit({"ok": True}, lim)                          # the probe has run 2 min: the account answers again
@@ -128,16 +100,14 @@ def account_limit(r: dict, lim: dict | None) -> None:
         budget._announce((f"Claude's sign-in on {host} has ended, so Claude turns there are paused since {store.clock()}. Only you can fix it: in a "
                           f"terminal on {host} run `claude auth login`, open the link it prints and paste the code back. Turns then go on by themselves"
                           if kind == "sign-in" else f"Claude turns on {host} wait since {store.clock()}: the account's limit. One Claude turn tries every "
-                          "15 min") + f", and this chat says so. Hosted-model turns go on; no failure is counted. Claude's answer: {err[:200]}")
+                          "15 min") + f", and this chat says so. Work on hosted models goes on; no failure is counted. Claude's answer: {err[:200]}")
 
 
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float, reader: dict | None = None) -> None:
     """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is.
     With a reader (do.reader) that hosted model runs it, on an unsaved copy of the session."""
     with store.agent(name, who) as a:
-        a["held"] = held = "" if reader else tt_hold(cfg, a) or claude_hold(a)          # `ttp2 stream ls` says why it waits
-    if held.startswith("moved"):
-        log(f"{name}/{who}: {held}")
+        a["held"] = held = "" if reader else claude_hold(a)          # `ttp2 stream ls` says why it waits
     if held or store.now() < _forks["until"]:
         return
     bud, d = budget.load(), turn_dir(name)
@@ -281,8 +251,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         ran = version(meta.get("model"), bill if bill and bill.get("session") == sid else {"models": {}} if meta.get("first") else {}, r["models"])
         r["usd"], bill = turn_cost(bill, sid, r["usd"])
         bill["models"] = r["models"]
-    by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it, nor is TT Cloud's quota (a stream) a failure
-    quota = not r["ok"] and meta["engine"] == "tt" and meta["role"] == "stream" and not next(bridge.line(meta.get("model")), None)
+    by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it
     r["error"] = "stopped by `ttp2 stream stop`" if by_hand else r["error"]
     if (lim := store.read_json(store.home() / LIMIT)) and meta["engine"] == "claude" and meta["started"] > lim["since"] or r["account"]:
         account_limit(r, lim)
@@ -302,7 +271,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
             a.update(warm=meta["started"] + secs, warms=0, ctx=r["ctx"] or a.get("ctx", 0))
         if meta.get("reader") and (not by_hand or meta["reader"] == "work"):         # stopped, it may have changed files too
             after_read(name, cfg, a, r, meta)
-        elif by_hand or quota or r["account"]:  # nothing is counted against it; what it was told is read again
+        elif by_hand or r["account"]:  # nothing is counted against it; what it was told is read again
             put_back(a, meta)
             a.update(status="idle", started=a.get("started") or bool(meta.get("first") and (r["usd"] > 0 or r["session"])))
         else:
@@ -316,7 +285,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     who, result = a["name"], r["result"].strip()
-    a.update(started=True, fails=0, limits=0, not_before=0, last_result=result[-6000:], moved_kept=False)
+    a.update(started=True, fails=0, limits=0, not_before=0, last_result=result[-6000:])
     if meta["engine"] == "codex" and r["session"]:
         a["session"] = r["session"]
     if a["role"] == "coordinator":
@@ -373,7 +342,7 @@ def after_read(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
 def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     """The turn hit its own spend or step limit. Real work was paid for, so it is not retried blindly: someone decides if going on is worth it."""
     who = a["name"]
-    a.update(status="blocked", started=True, fails=0, last_result=(r["result"] or a.get("last_result", ""))[-6000:], moved_kept=False)
+    a.update(status="blocked", started=True, fails=0, last_result=(r["result"] or a.get("last_result", ""))[-6000:])
     text = f"{who}'s turn was stopped at its limit after ${r['usd']:.2f} ({r['error'][:100]})."
     if a["role"] == "coordinator":
         n = a["limits"] = a.get("limits", 0) + 1                   # nobody above it can tell it to go on
@@ -397,15 +366,8 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     a["not_before"] = store.now() + min(60 * 2 ** n, 1800)      # every retry waits, and waits longer each time
     if meta.get("first") and (r["usd"] > 0 or r["session"]):
         a["started"] = True               # the CLI made the session before it failed: the retry resumes it
-    kept, moved = a.pop("moved_kept", False), ""
-    if (a["role"] == "stream" and a["engine"] == "tt" and (meta.get("engine"), meta.get("model")) == ("tt", a.get("model")) and "no exit code" not in r["error"]
-            and budget.allow(a.get("kind") or "work", project=name)[0] and not (store.home() / LIMIT).exists()):       # Claude can take it now
-        moved = off_hosted(name, a, f"the turn on {a.get('model') or 'the hosted model'} failed: {r['error'][:200]}", failed=True)
-    if moved:
-        log(f"{name}/{who}: {moved}")
-    if kept and not moved or r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
-        a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]         # a kept session that did not go on: a fresh one with the hand-off
-        a.update(session=str(uuid.uuid4()), started=False, moved_kept=False)
+    if r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
+        a.update(session=str(uuid.uuid4()), started=False)
         if not (a["inbox"] and a["inbox"][0].get("handoff")):
             a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text": f"Your earlier session could not be resumed, so this is a new one. Your goal: {a.get('goal', '')}\nRead "
                                   f"CHARTER.md and your last reports (ttp2 stream log {who}) first." + (f"\nYour last report:\n{a.get('last_result', '')[-1500:]}" if a.get("last_result") else "")})
@@ -413,7 +375,7 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         store.chat(name, "ttp2", "notice", f"The coordinator's turn failed 3 times in a row: {r['error'][:300]}\nIt keeps retrying every 30 minutes. `ttp2 status` shows more.")
     elif n == 3:
         store.event(name, "stream_failed", f"{who}'s turn failed 3 times in a row: {r['error'][:400]}\nIt retries a few more times. Fix the cause, or stop it and start a new stream.", who=who)
-    elif n >= 6 and a["role"] != "coordinator" and not moved:
+    elif n >= 6 and a["role"] != "coordinator":
         a.update(status="blocked", not_before=store.now() + 86400)
         store.event(name, "stream_failed", f"{who} failed {n} turns in a row and is held for a day: {r['error'][:300]}\n`ttp2 stream tell {who} \"...\"` retries it now.", who=who)
 
@@ -643,7 +605,7 @@ def keep_warm(name: str, cfg: dict, a: dict) -> None:
     call, at most 24 in a row: a turn's own call, but refused every tool and never saved. One that did not mostly read the cache ends the row."""
     who, now, end = a["name"], store.now(), a.get("warm", 0) + 3600
     if new := (key := (name, who, "warm")) not in _jobs:
-        if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or a["status"] not in ("idle", "waiting", "done") or a.get("warms", 0) >= 24
+        if (a["engine"] != "claude" or not a.get("started") or a["status"] not in ("idle", "waiting", "done") or a.get("warms", 0) >= 24
                 or a.get("ctx", 0) < 30_000 or not 20 < end - now <= 300 or (a.get("wait") or {}).get("deadline", end) < end - 20    # a turn is due
                 or (store.home() / LIMIT).exists() or not budget.allow(a.get("kind", "work"), project=name)[0]):
             return
@@ -677,7 +639,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
         return
     if not (urgent := any(e["kind"] == "user" for e in woke)) and store.now() - min(e["ts"] for e in woke) < setting(cfg, "debounce_s"):
         return
-    ok, why, usd = budget.allow(kind := "user" if urgent else "work", engine=a["engine"], project=name)
+    ok, why, usd = budget.allow(kind := "user" if urgent else "work", project=name)
     if not ok:
         return cap_notice(name, why, urgent)
     lines = [report.header(name, cfg), "", "New since your last turn:"]
@@ -696,7 +658,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
     if (store.now() < a.get("not_before", 0) or a["status"] == "stopped"
             or sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"] + 4 * bool(of_user(a["inbox"]))):   # 4 extra
         return
-    ok, why, usd = budget.allow(kind := "user" if any(m.get("from") == "user" for m in a["inbox"]) else a.get("kind", "work"), engine=a["engine"], project=name)
+    ok, why, usd = budget.allow(kind := "user" if any(m.get("from") == "user" for m in a["inbox"]) else a.get("kind", "work"), project=name)
     if not ok:
         return cap_notice(name, why, kind == "user")
     parts = [] if a.get("started") else [f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n"]

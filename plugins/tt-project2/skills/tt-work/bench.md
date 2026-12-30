@@ -24,15 +24,15 @@ ten doubtful runs settle nothing. Read this before you measure a model, a pipeli
 
 Record each arm, the origin model first:
 
-    ttp2 bench record --class code --engine claude --model opus --effort high --pass 11 --n 12 \
+    ttp2 bench record --class mechanical --engine claude --model opus --effort high --pass 11 --n 12 \
         --set replay-2026-12 --origin claude:opus
-    ttp2 bench record --class code --engine tt --model zai-org/GLM-5.3 --effort max --pass 10 --n 12 \
+    ttp2 bench record --class mechanical --engine tt --model zai-org/GLM-5.3 --effort max --pass 10 --n 12 \
         --set replay-2026-12 --origin claude:opus
 
 Never benchmark a hosted model listed as reserved in `ttp2 route`: it is kept for other people's
-work, and ttp2 refuses it. `ttp2 bench record` says whether the row is valid and why. Only valid rows route work
-(`ttp2 route`): the cheapest model within 10% of the best pass rate on the set gets the class.
-Tenstorrent-hosted models cost nothing per token, so they win every tie they are valid for.
+work, and ttp2 refuses it. `ttp2 bench record` says whether the row is valid and why. Only valid rows of class
+`mechanical` route work (`ttp2 route`): plain work goes to the fastest hosted model that passes at
+least 90% of the set. Streams keep the default of their class.
 
 ## Quality and speed of a model pipeline (video, image, sound, text)
 

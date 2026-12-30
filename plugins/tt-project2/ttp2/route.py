@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Which model does which kind of work: the cheapest whose valid benchmark rows pass within `margin` of the best, the
-fastest among equally cheap ones, else the class default. models.json (in the ttp2 home) overrides DEFAULT. The validity rules are in
+"""Which model does which kind of work: a stream the default of its class, plain work the fastest hosted model whose valid benchmark
+rows pass within `margin` of all. models.json (in the ttp2 home) overrides DEFAULT. The validity rules are in
 DESIGN.md (Measured routing); `_judge` applies them. Reserved hosted models (tt.reserved) are never used."""
 from __future__ import annotations
 
@@ -10,9 +10,7 @@ from . import store
 DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "opus", "effort": "high"}}, "classes": {
         "code": {"engine": "claude", "model": "opus", "effort": "high"}, "device": {"engine": "claude", "model": "opus", "effort": "high"},
         "research": {"engine": "claude", "model": "opus", "effort": "high"}, "optimize": {"engine": "claude", "model": "opus", "effort": "xhigh"},
-        "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}}, # cheapest first; "tt" models cost us nothing per token
-    "cost_rank": ["tt", "codex", "claude:haiku", "claude:sonnet", "claude:opus", "claude:fable"],
-    "routed": ["mechanical"],     # the only classes a benchmark moves off their default (user 12-22: hard work stays on Opus)
+        "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}},
     "margin": 0.10, "min_n": 10, "origin_min": 0.80,
     # Tokens at which Claude Code compacts a session (at least 100000; 0: the CLI's own rule, up to 1M). Each call re-reads them all.
     "context": {"coordinator": 200000, "stream": 200000}, "tt": {"base_url": "https://console.tenstorrent.com/v1",
@@ -62,44 +60,17 @@ def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | No
     return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (hosted(cfg, model or cfg["tt"]["default"]) if engine == "tt" else None)
 
 
-def _rank(cfg: dict, row: dict) -> int:
-    keys, order = [row["engine"], f"{row['engine']}:{row.get('model')}"], cfg["cost_rank"]
-    return min((order.index(k) for k in keys if k in order), default=len(order))
-
-
-def too_easy(cfg: dict, klass: str, r: dict) -> str:
-    """Why a set does not count for this class ('' if it does)."""
-    d, o = cfg["classes"].get(klass) or cfg["classes"]["code"], r.get("origin") or ""
-    if not o or _rank(cfg, dict(zip(("engine", "model"), o.split(":", 1)))) >= _rank(cfg, d):
-        return ""
-    return f"set '{r['set']}' comes from {o}'s work, cheaper than the class default {d['engine']}:{d['model']}"
-
-
 def backups(cfg: dict) -> list[str]:
     """The hosted models that take over a call another one failed: those with a valid row for plain work within `margin` of all it passes, fastest first."""
     rows = [r for r in cfg["bench"].get("mechanical", []) if r["engine"] == "tt" and r.get("valid") and r["n"] >= cfg["min_n"] and r["pass"] / r["n"] >= 1 - cfg["margin"]]
     return [r["model"] for r in sorted(rows, key=lambda r: r.get("secs") or float("inf"))]
 
 
-def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
-    """The model for a class of work and the reason, in words. A hosted model with no room on TT Cloud now is passed over."""
+def plain(skip=()) -> dict | None:
+    """The hosted model for plain work (`ttp2 do`, the first readers): the fastest measured one with room on TT Cloud now."""
     from . import bridge                  # bridge imports route
-    cfg = load()
-    if klass not in cfg["routed"]:
-        return dict(cfg["classes"].get(klass) or cfg["classes"]["code"]), f"class default ('{klass}' is hard work: only {', '.join(cfg['routed'])} is routed)"
-    rows = [r for r in cfg["bench"].get(klass, []) if r.get("valid") and r["n"] >= cfg["min_n"] and r["model"] not in {*reserved(cfg), *skip}]
-    out = sorted({too_easy(cfg, klass, r) for r in rows} - {""})
-    rows, note = [r for r in rows if not too_easy(cfg, klass, r)], "".join(f"; left out: {w}" for w in out)
-    while rows:
-        best = max(r["pass"] / r["n"] for r in rows)
-        r = min([r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]], key=lambda r: (_rank(cfg, r), r.get("secs") or float("inf"), -r["pass"] / r["n"]))
-        if r["engine"] == "tt" and not bridge.usable(r["model"]):
-            rows, note = [x for x in rows if x is not r], note + f"; {r['model']} skipped: no room on TT Cloud now"
-            continue
-        return ({"engine": r["engine"], "model": r["model"], "effort": r.get("effort", "")},
-                f"cheapest within {cfg['margin']:.0%} of the best on '{r['set']}': {r['pass']}/{r['n']} (best {best:.0%}"
-                + (f", {r['secs']:.0f} s a case" if r.get("secs") else "") + f"){note}")
-    return dict(cfg["classes"].get(klass) or cfg["classes"]["code"]), f"class default (no valid benchmark with room for '{klass}' now{note})"
+    kept = {*reserved(cfg := load()), *skip}
+    return next(({"engine": "tt", "model": m, "effort": ""} for m in backups(cfg) if m not in kept and bridge.usable(m)), None)
 
 
 def record(klass: str, row: dict) -> tuple[dict, str]:
@@ -114,7 +85,7 @@ def record(klass: str, row: dict) -> tuple[dict, str]:
         for r in same:
             r["valid"], r["why"] = _judge(cfg, r, same)
         user.setdefault("bench", {})[klass] = rows
-    return row, row["why"] + (f"; not used for '{klass}': {e}" if (e := too_easy(cfg, klass, row)) else "")
+    return row, row["why"]
 
 
 def _judge(cfg: dict, r: dict, same_set: list[dict]) -> tuple[bool, str]:

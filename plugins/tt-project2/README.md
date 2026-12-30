@@ -41,7 +41,7 @@ Needs Python 3.9 or newer and a logged-in `claude` (or `codex`) on the machine t
 | See open questions, or close one that is void or was answered elsewhere | `ttp2 asks docs` (`--all`: closed ones too); the agent that asked, or its coordinator: `ttp2 asks --close 3 --why "<reason, with a link>"`, plus `--chat <n>` for the user's message that answers it. Without that message it is no yes |
 | Which model does which work | `ttp2 route`; results come from `ttp2 bench record` (see `skills/tt-work/bench.md`) |
 | A secret | `ttp2 secret set <name>` (typed, hidden); agents use it with `ttp2 secret run <name>=<ENV_VAR> -- <command>` |
-| Tenstorrent-hosted models | `ttp2 secret set tt-cloud`, then a stream with `--engine tt --model <model>` |
+| Tenstorrent-hosted models | `ttp2 secret set tt-cloud`: they take legwork and the first look at a wake, once a benchmark for plain work is on record (`skills/tt-work/bench.md`) |
 | Opus streams hand searches, test runs and small edits to a free hosted model | by itself, with the `tt-cloud` secret set: `ttp2 do` in a stream; `ttp2 do --off -p <name>` ends it for a project |
 | The end of a stream's wait is read first by a free hosted model, which only looks and waits on, or passes it to the stream's own model with what it found; on half of the wakes by other agents' messages it does the legwork first | by itself; the same switch ends it |
 

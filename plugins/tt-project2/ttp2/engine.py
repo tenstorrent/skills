@@ -16,22 +16,16 @@ SIGNED_OUT = re.compile(r"^(?:success: |error: |exit \d+: )*(?:failed to authent
                         r"because your organization sign-in has ended)|please run /login\b", re.I | re.M)
 
 
-def hand_over(a: dict, spec: dict, why: str = "") -> None:
-    """Move an agent to another model. Claude Code to Claude Code (hosted or not) keeps the session, a resume carries the whole context. To or
-    from Codex, or when the kept session's first turn fails (daemon.after_fail): a fresh session seeded with its last report.
-    A stream put on a hosted model keeps in `home` what it ran on, to go back to (daemon.off_hosted)."""
-    a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]
-    if spec["engine"] != "tt":
-        a.pop("home", None)
-    elif a["engine"] != "tt":
-        a["home"] = {k: a.get(k) for k in ("engine", "model", "effort")}
-    if a.get("started") and {a["engine"], spec["engine"]} <= {"tt", "claude"}:
-        a.update(spec, moved_kept=True, not_before=0)
-        a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "moved": True, "text": f"From this turn you run on {spec['model'] or spec['engine']}{why}. Same session: go on."})
-        return
-    a.update(spec, session=str(uuid.uuid4()), started=False, moved_kept=False, not_before=0)
-    a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": f"You take this stream over from another model{why}. Your last reports: "
-                          f"ttp2 stream log {a['name']}. Last one:\n{a.get('last_result', '')[-1500:]}"})
+def hand_over(a: dict, spec: dict) -> None:
+    """Move a stream to another model. Within Claude Code it keeps its session: a resume carries the whole context (warm=0: the new model has no cache to keep).
+    To or from Codex: a fresh session seeded with its last report."""
+    if a.get("started") and a["engine"] == spec["engine"] == "claude":
+        a.update(spec, warm=0, not_before=0)
+        text = f"From this turn you run on {spec['model'] or spec['engine']}. Same session: go on."
+    else:
+        a.update(spec, session=str(uuid.uuid4()), started=False, not_before=0)
+        text = f"You take this stream over from another model. Your last reports: ttp2 stream log {a['name']}. Last one:\n{a.get('last_result', '')[-1500:]}"
+    a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": text})
 
 
 def rules(role: str) -> Path:

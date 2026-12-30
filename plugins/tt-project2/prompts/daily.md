@@ -16,7 +16,7 @@ Once a day the daemon sends you the report for the last day and the last seven. 
    - Waits that woke you for nothing: tell the streams that do it most to wait with `--when`, for
      the end they need, not each step. Above one in five: a `HARNESS:` line with two examples.
    - A stream that does only mechanical work (polling, landing, repeat runs) on Opus: move it at its
-     next idle point to what `ttp2 route mechanical` names.
+     next idle point to Sonnet (`ttp2 stream set <name> --model sonnet`).
 5. Prune CHARTER.md: what is done, what a newer rule contradicts, what nobody needs.
 6. Write the review to `review.md` in your project folder, over the last one, in at most eight
    lines: spend and cap, each delivered item with its evidence link, the waste you found and the fix

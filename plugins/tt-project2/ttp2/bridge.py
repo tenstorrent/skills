@@ -24,7 +24,7 @@ def state() -> dict:
 
 
 def event(ev: str, model: str = "", **more) -> None:
-    """One row of hosted.jsonl: call, failover, out, back, paid, turns. The daily numbers are counted from it."""
+    """One row of hosted.jsonl: call, failover, out, back, turns. The daily numbers are counted from it."""
     store.append(store.home() / "hosted.jsonl", {"ts": round(store.now(), 1), "ev": ev, "model": model, **more})
 
 

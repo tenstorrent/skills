@@ -63,12 +63,12 @@ def hosted(name: str | None, since: float) -> str:
     did = [r for n in names for r in inside(store.rows(store.pdir(n) / "do.jsonl")) if not r.get("usd")]
     end = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] in ("end", "wake"))
     tt = inside(store.rows(store.home() / "hosted.jsonl"))
-    got, moves = [r for r in tt if r.get("status") == 200 and "waited" in r and not r["who"].startswith("bench-")], collections.Counter(r["ev"] for r in tt)
+    got = [r for r in tt if r.get("status") == 200 and "waited" in r and not r["who"].startswith("bench-")]
     late = sum(r["backup"] for r in got)
     return (f"paid {store.usd(paid)} ({store.usd(paid * 86400 / (store.now() - since))} a day); hosted {share('calls'):.0%} of calls, "
             f"{share('out'):.0%} of output tokens (long-term about 90%; no proof of saving by itself)" + (f"; hosted tasks: {end['passed']} passed, {end['unchecked']} had no check, {end['retried']} passed on the second "
             f"try, {end['failed'] + end['stuck'] + end['no room']} taken over by Opus; by hand on purpose {sum(r['ev'] == 'by-hand' for r in did)}; first readers of a wait: {end['handled']} handled, {end['passed on']} passed on, {end['unread']} failed; agents' messages worked on first: {end['worked']}, {end['work failed']} failed" if did else "")
-            + (f"; on this machine {len(got) - late} calls answered by the first model, {late} by a backup, {sum(r['waited'] for r in got):.0f} s waited for them, {moves['paid']} turns given to paid Claude" if tt else ""))
+            + (f"; on this machine {len(got) - late} calls answered by the first model, {late} by a backup, {sum(r['waited'] for r in got):.0f} s waited for them" if tt else ""))
 
 
 def like(js: list, capped: bool = True) -> tuple[float, float, str] | None:

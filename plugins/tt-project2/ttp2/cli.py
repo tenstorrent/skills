@@ -276,7 +276,8 @@ def cmd_chatlog(a):
 
 
 def cmd_stream(a):
-    if WHO and not a.ordered and "fable" in (a.model or a.op == "new" and not a.engine and route.pick(a.klass)[0]["model"] or "").lower():
+    spec = (classes := route.load()["classes"]).get(a.klass) or classes["code"]
+    if WHO and not a.ordered and "fable" in (a.model or a.op == "new" and not a.engine and spec["model"] or "").lower():
         die("a stream runs on Fable only on the user's order: give it with --ordered \"<the user's words, chat #>\"")
     cfg, sender = store.project(name := resolve(a.project)), WHO or "user"
     if a.op == "ls":
@@ -286,9 +287,8 @@ def cmd_stream(a):
             die("a stream name is lowercase letters, digits, '-', '_' or '.'")
         if store.agent_path(name, a.name).exists():
             die(f"stream {a.name} exists: ttp2 stream tell {a.name} \"...\"")
-        spec, why = route.pick(a.klass)
-        if a.engine or a.model or a.effort:
-            spec, why = by_hand(a, spec), "set by hand"
+        why = "set by hand" if a.engine or a.model or a.effort else f"default of class '{a.klass}'"
+        spec = by_hand(a, spec)
         route.model_cfg(spec["engine"], spec["model"])          # refuses a reserved model
         cwd = os.path.abspath(os.path.expanduser(a.cwd)) if a.cwd else cfg["root"]
         if a.worktree:
@@ -326,7 +326,7 @@ def cmd_stream(a):
 
 def by_hand(a, spec: dict) -> dict:
     """A hand-named engine or model starts with no model or effort of the one it replaces."""
-    if m := re.match(r"(claude|codex|tt):(.*)", a.model or ""):
+    if m := re.match(r"(claude|codex):(.*)", a.model or ""):
         die(f"name the engine by itself: --engine {m[1]} --model {m[2]}")
     return {**({"engine": spec["engine"], "model": "", "effort": ""} if a.engine or a.model else spec), **{k: getattr(a, k) for k in ("engine", "model", "effort") if getattr(a, k)}}
 
@@ -469,9 +469,9 @@ def cmd_budget(a):
 
 def cmd_route(a):
     cfg = route.load()
-    for k in [a.klass] if a.klass else cfg["classes"]:
-        spec, why = route.pick(k)
-        print(f"{k}: {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why})")
+    for k, spec in cfg["classes"].items():
+        print(f"{k}: {spec['engine']}:{spec.get('model')}:{spec.get('effort')}")
+    print(f"plain work (`ttp2 do`, the first look at a wake): {(route.plain() or {}).get('model') or 'no hosted model has room now'}")
     print("".join(f"reserved, never used by ttp2: {m} ({why})\n" for m, why in route.reserved(cfg).items()), end="")
 
 
@@ -481,7 +481,7 @@ def cmd_bench(a):
     route.model_cfg(a.engine, a.model)                                   # never benchmark a reserved model
     r, why = route.record(a.klass, {"engine": a.engine, "model": a.model, "effort": a.effort or "", "pass": a.passed, "n": a.n, "set": a.set,
                                     "origin": a.origin, "ts": store.now(), "notes": a.notes or "", "secs": a.secs})
-    print(f"recorded {a.engine}:{a.model} {a.passed}/{a.n} on {a.set} for class {a.klass}: {'valid' if r['valid'] else 'NOT VALID, it is not used for routing'} ({why})")
+    print(f"recorded {a.engine}:{a.model} {a.passed}/{a.n} on {a.set} for class {a.klass}{' (only mechanical routes work)' * (a.klass != 'mechanical')}: {'valid' if r['valid'] else 'NOT VALID, it is not used for routing'} ({why})")
 
 
 def cmd_hold(a):
@@ -724,7 +724,7 @@ def main(argv: list[str] | None = None) -> None:
     add("chatlog", cmd_chatlog, "the last chat lines", "project?", ("-n", {"type": int, "default": 30}))
     add("stream", cmd_stream, "work streams: new, tell, ls, log, stop, resume, set", one_of("new", "tell", "ls", "log", "stop", "resume", "set"), "name?",
         "goal*", "-p --project", ("--class", {"dest": "klass", "default": "code"}), ("--kind", {"choices": ["work", "bench", "self"]}),
-        ("--engine", {"choices": ["claude", "codex", "tt"]}), "--model", "--effort", "--cwd", "--worktree!", "--base", "--branch",
+        ("--engine", {"choices": ["claude", "codex"]}), "--model", "--effort", "--cwd", "--worktree!", "--base", "--branch",
         ("-n", {"type": int, "default": 3}), "--ordered", ("--wake!", {"help": "tell: wake it now, unscreened"}))
     add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling", "--note", "--cmd", ("--every", {"type": int, "default": 60}),
         ("--minutes", frac), ("--when", {"help": "with --cmd: what its output must show, in words; a judge reads it"}), item)
@@ -743,7 +743,7 @@ def main(argv: list[str] | None = None) -> None:
     add("report", lambda a: print(report.full(a.project or ENV_PROJECT or None, a.days)), "spend, deliveries and waste", "project?", ("--days", {"type": float, "default": 1}))
     add("budget", cmd_budget, "the spend cap: show, set, raise", ("op?", {"default": "show", "choices": ["show", "set", "raise", "share"]}), "args*",
         ("--hours", {"type": float, "default": 0}), ("--why", {"default": ""}))
-    add("route", cmd_route, "which model does which class of work", "klass?")
+    add("route", cmd_route, "which model does which work")
     add("bench", cmd_bench, "record a benchmark result for routing", one_of("record"), ("--class", {"dest": "klass", **need}), ("--engine", need), ("--model", need),
         "--effort", ("--pass", {"dest": "passed", **whole, **need}), ("--n", {**whole, **need}), ("--set", need), ("--origin", {"default": ""}),
         "--notes", ("--secs", {"type": float, "help": "measured seconds per case"}))

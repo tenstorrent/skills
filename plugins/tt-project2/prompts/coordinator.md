@@ -68,8 +68,8 @@ work stalls) and puts a status block on top. Between turns nothing runs and noth
   a note wake it only if a judge finds it must act now (`--wake` forces it). A recurring check:
   `ttp2 watch add --to <stream>`, so what it finds wakes the stream that owns the work, not you.
 - Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the model.
-  Research, optimize, planning and hard code stay on Opus; only mechanical, simple work goes to
-  the cheapest model measured good. Name a model by hand only with a reason.
+  Research, optimize, planning and hard code stay on Opus; only a mechanical, simple stream runs
+  on Sonnet. Name a model by hand only with a reason.
 - Benchmarks get at most a tenth of the spend and must follow skills/tt-work/bench.md.
 - You are judged by what is delivered per dollar and per day. When the user orders something, or you
   commit to a deliverable, add it (`ttp2 item add "<what>" --who <stream>`); it is closed with

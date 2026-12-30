@@ -434,12 +434,6 @@ def test_cap_reached_holds_work_and_says_so_once(home):
         daemon.step("p")
     assert agent("coordinator")["turns"] == 0
     assert sum("held for money" in t for t in chat_texts()) == 1
-    # a hosted model costs nothing per token: the money stop does not hold its turns back
-    for s, eng in (("free", "tt"), ("paid", "claude")):
-        run_cli("stream", "new", s, "goal", "--engine", eng, "--model", "zai-org/GLM-5.3" if eng == "tt" else "opus",
-                who="coordinator")
-    spin(lambda: agent("free")["turns"] == 1)
-    assert agent("paid")["turns"] == 0 and agent("coordinator")["turns"] == 0
 
 
 def test_claude_account_limit_holds_claude_turns_counts_no_failure_and_says_so_once_each_way(home, monkeypatch):
@@ -451,8 +445,6 @@ def test_claude_account_limit_holds_claude_turns_counts_no_failure_and_says_so_o
     spin(lambda: agent("a")["turns"] == 1 and agent("a")["status"] == "idle")
     a = agent("a")
     assert lim.exists() and not a.get("fails") and any("note B" in m["text"] for m in a["inbox"])     # no failure; read again later
-    run_cli("stream", "new", "h", "goal H", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
-    spin(lambda: agent("h")["turns"] == 1)                                # hosted work goes on
     for _ in range(3):
         daemon.step("p")
     assert agent("a")["turns"] == 1 and "account limit" in agent("a")["held"]          # Claude turns wait for the probe
@@ -500,8 +492,6 @@ def test_an_ended_sign_in_pauses_claude_turns_until_the_user_signs_in(home):
     err.write_text(SIGNED_OUT[1])
     run_cli("stream", "new", "a", "goal A", who="coordinator")
     spin(lambda: agent("a")["turns"] == 1 and agent("a")["status"] == "idle")
-    run_cli("stream", "new", "h", "goal H", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
-    spin(lambda: agent("h")["turns"] == 1)                              # hosted work goes on
     for _ in range(3):
         daemon.step("p")
     assert agent("a")["turns"] == 1 and "sign-in ended" in agent("a")["held"] and not agent("a").get("fails")
@@ -609,7 +599,7 @@ def test_a_noop_is_not_sent_where_it_could_waste_money_or_meet_a_turn(home, monk
     daemon.keep_warm("p", cfg, good)
     assert ran == [("p", "a", "warm")]
     for bad in ({"status": "blocked"}, {"status": "stopped"}, {"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 20_000}, {"warms": 24},
-                {"moved_kept": True}, {"warm": store.now() - 61 * 60}, {"warm": 0}, {"wait": {"deadline": store.now() + 60}}):
+                {"warm": store.now() - 61 * 60}, {"warm": 0}, {"wait": {"deadline": store.now() + 60}}):
         daemon.keep_warm("p", cfg, good | bad)
         assert len(ran) == 1, bad
     store.write_json(lim := store.home() / daemon.LIMIT, {"since": store.now(), "probe": 0, "error": "spend limit"})
@@ -1532,19 +1522,9 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
     spin(lambda: any("hello" in m.get("text", "") for t in daemon.running_turns("p") for m in t["messages"]))
 
 
-def test_hosted_turns_take_two_slots_and_a_used_up_quota_holds_the_model_for_the_hour(home, monkeypatch):
+def test_a_used_up_quota_holds_the_model_for_the_hour(monkeypatch):
     monkeypatch.setattr(bridge, "WAITS", [0, 0])
     bridge._full.clear()
-    new_project(home)
-    for s in "abc":
-        run_cli("stream", "new", s, "goal\nSLEEP: 30", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
-    tt = lambda: [m for m in daemon.running_turns("p") if m["engine"] == "tt"]
-    spin(lambda: len(tt()) == 2)
-    for _ in range(3):
-        daemon.step("p")
-    held = [s for s in "abc" if agent(s)["status"] != "running"]
-    assert len(tt()) == 2 and len(held) == 1 and "held: 2 tt turns run on this machine, at most 2" in run_cli(
-        "stream", "-p", "p", "ls").stdout
     # TT Cloud says three times that the quota is used up: the bridge holds the model to the hour's end and refuses further calls itself
     calls = []
     ok = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {}}
@@ -1560,14 +1540,6 @@ def test_hosted_turns_take_two_slots_and_a_used_up_quota_holds_the_model_for_the
             urllib.request.urlopen(req(), timeout=10)
         assert e.value.code == code
     assert len(calls) == 3 and bridge.state()["out"]["zai-org/GLM-5.3"]["until"] == (store.now() // 3600 + 1) * 3600
-    victim = tt()[0]
-    os.killpg(victim["pid"], signal.SIGKILL)               # its turn fails under the quota: not counted as a try
-    spin(lambda: agent(victim["who"])["status"] != "running")
-    for _ in range(3):
-        daemon.step("p")
-    a = agent(victim["who"])                               # it and the held one go on with the class's next model
-    assert not a.get("fails") and len(tt()) == 1 and all(agent(s)["engine"] != "tt" for s in [victim["who"], *held])
-    assert "moved from zai-org/GLM-5.3" in (store.home() / "daemon.log").read_text()
 
 
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
@@ -1681,85 +1653,69 @@ def test_engine_argv():
     assert "WebSearch" in t and "--effort" not in t
 
 
-def test_route_needs_a_valid_benchmark():
-    store.write_json(route.path(), {"routed": ["code"]})
-    assert route.pick("code")[0]["model"] == "opus"
-    row = {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "max", "pass": 11, "n": 12, "set": "replay-a",
-           "origin": "claude:opus"}
-    r, why = route.record("code", dict(row))
+def test_plain_work_needs_a_valid_benchmark():
+    assert route.plain() is None
+    row = {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "max", "pass": 11, "n": 12, "set": "replay-a", "origin": "claude:opus"}
+    opus = {"engine": "claude", "model": "opus", "effort": "high", "n": 12, "set": "replay-a", "origin": "claude:opus"}
+    r, why = route.record("mechanical", dict(row))
     assert not r["valid"] and "not measured" in why                 # the origin model must be run first
-    r, why = route.record("code", {"engine": "claude", "model": "opus", "effort": "high", "pass": 2, "n": 12,
-                                   "set": "replay-a", "origin": "claude:opus"})
+    r, why = route.record("mechanical", {**opus, "pass": 2})
     assert not r["valid"] and "broken" in why                       # origin fails its own work: the set is broken
-    assert route.pick("code")[0]["model"] == "opus"                 # an invalid set routes nothing
-    route.record("code", {"engine": "claude", "model": "opus", "effort": "high", "pass": 12, "n": 12,
-                          "set": "replay-a", "origin": "claude:opus"})
-    spec, why = route.pick("code")
-    assert spec == {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "max"}, why   # within 10%: cheapest wins
-    store.write_json(route.path(), {**store.read_json(route.path()), "routed": route.DEFAULT["routed"]})
-    spec, why = route.pick("code")              # user 12-22: hard work (code, research, optimize, device) stays on Opus, measured or not
-    assert spec["model"] == "opus" and "hard work" in why and route.pick("mechanical")[0]["model"] == "sonnet", why
-    store.write_json(route.path(), {**store.read_json(route.path()), "routed": ["code"]})
-    route.record("code", {**row, "pass": 7})
-    assert route.pick("code")[0]["model"] == "opus"                 # 58% is not within 10% of 100%
+    assert route.plain() is None                                    # an invalid set routes nothing
+    route.record("mechanical", {**opus, "pass": 12})
+    assert route.plain() == {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": ""}
+    route.record("mechanical", {**row, "pass": 7})
+    assert route.plain() is None                                    # 58% is not within 10% of all
     r, why = route.record("device", {"engine": "tt", "model": "m", "pass": 50, "n": 60, "set": "public"})
     assert not r["valid"] and "not measured on this set" in why
 
 
-def test_route_leaves_out_sets_easier_than_the_class_and_breaks_ties_on_speed(home):
+def test_plain_work_goes_to_the_fastest_good_model_with_room_and_a_stream_to_its_class_default(home):
     def row(model, p=12, engine="tt", **kw):
-        return {"engine": engine, "model": model, "effort": "", "pass": p, "n": 12, "set": "replay",
-                "origin": "claude:sonnet", **kw}
-    store.write_json(route.path(), {"routed": ["code", "mechanical"]})
-    for klass in ("code", "mechanical"):
-        for r in (row("sonnet", engine="claude"), row("zai-org/GLM-5.3", secs=540), row("old-row"),
-                  row("moonshotai/Kimi-K3.1-Pro", secs=180)):
-            route.record(klass, r)
-    spec, why = route.pick("code")              # cases from Sonnet's work cannot tell models apart for Opus's class
-    assert spec == {"engine": "claude", "model": "opus", "effort": "high"}, why
-    assert "left out" in why and "'replay'" in why and "claude:sonnet" in why
-    spec, why = route.pick("mechanical")        # tied on cost and pass rate: the faster; a row without seconds loses
-    assert spec["model"] == "moonshotai/Kimi-K3.1-Pro" and "left out" not in why, why
-    route.record("mechanical", row("x/fast", 11, secs=90))
-    route.record("mechanical", row("x/worse", 10, secs=30))        # 83%: not within 10% of the best
-    spec, why = route.pick("mechanical")        # within the margin a faster model wins over a higher pass rate (user 12-28)
-    assert spec["model"] == "x/fast" and "11/12 (best 100%, 90 s a case)" in why, why
-    out = run_cli("bench", "record", "--class", "code", "--engine", "tt", "--model", "m", "--pass", "12", "--n", "12",
-                  "--set", "replay", "--origin", "claude:sonnet", "--secs", "100").stdout
-    assert "not used for 'code'" in out and "claude:sonnet" in out, out
+        return {"engine": engine, "model": model, "effort": "", "pass": p, "n": 12, "set": "replay", "origin": "claude:sonnet", **kw}
+    for r in (row("sonnet", engine="claude"), row("zai-org/GLM-5.3", secs=540), row("old-row"), row("moonshotai/Kimi-K3.1-Pro", secs=180),
+              row("x/fast", 11, secs=90), row("x/worse", 10, secs=30)):        # 83%: not within 10% of all
+        route.record("mechanical", r)
+    assert route.plain()["model"] == "x/fast" and route.plain({"x/fast"})["model"] == "moonshotai/Kimi-K3.1-Pro"
+    bridge.take_out("x/fast", "429", store.now() + 600)
+    assert route.plain()["model"] == "moonshotai/Kimi-K3.1-Pro"
+    assert run_cli("bench", "record", "--class", "code", "--engine", "tt", "--model", "m", "--pass", "12", "--n", "12",
+                   "--set", "replay", "--origin", "claude:sonnet", "--secs", "100").returncode == 0
     assert [r.get("secs") for r in route.load()["bench"]["code"] if r["model"] == "m"] == [100.0]
+    out = run_cli("route").stdout
+    assert "code: claude:opus:high" in out and "mechanical: claude:sonnet:medium" in out and "first look at a wake): moonshotai/Kimi-K3.1-Pro" in out, out
+    new_project(home)
+    for klass, model in (("code", "opus"), ("mechanical", "sonnet"), ("other", "opus")):         # an unknown class is hard work
+        run_cli("stream", "new", klass, "g", "--class", klass, who="coordinator")
+        assert (agent(klass)["engine"], agent(klass)["model"]) == ("claude", model)
 
 
 def test_reserved_hosted_models_are_never_used_and_set_aside_rows_stay_out(home):
     def row(model, **kw):
         return {"engine": "tt", "model": model, "effort": "", "pass": 12, "n": 12, "set": "r", "origin": "claude:opus", **kw}
-    route.record("code", {**row("opus"), "engine": "claude"})
-    store.write_json(route.path(), {"tt": {"reserved": {"x/res": "the live streamer's"}}, "bench": {"code": route.load()["bench"]["code"] + [
+    route.record("mechanical", {**row("opus"), "engine": "claude"})
+    store.write_json(route.path(), {"tt": {"reserved": {"x/res": "the live streamer's"}}, "bench": {"mechanical": route.load()["bench"]["mechanical"] + [
         {**row("x/res"), "valid": True}, {**row("x/kimi"), "valid": False, "why": "no room", "aside": "no room at 09:01"}]}})
-    spec, why = route.pick("code")
-    assert spec["model"] == "opus", why                              # the only valid hosted row is reserved
-    route.record("code", {**row("opus"), "engine": "claude", "pass": 11})       # re-judges the set ...
-    assert [r["valid"] for r in route.load()["bench"]["code"] if r["model"] == "x/kimi"] == [False]   # ... not a row set aside by hand
+    assert route.plain() is None                                     # the only valid hosted row is reserved
+    route.record("mechanical", {**row("opus"), "engine": "claude", "pass": 11})       # re-judges the set ...
+    assert [r["valid"] for r in route.load()["bench"]["mechanical"] if r["model"] == "x/kimi"] == [False]   # ... not a row set aside by hand
     new_project(home)
-    for argv in (["stream", "new", "s", "g", "--engine", "tt", "--model", "x/res"], ["bench", "record", "--class", "code", "--engine", "tt",
-                 "--model", "x/res", "--pass", "1", "--n", "12", "--set", "r", "--origin", "claude:opus"]):
-        r = run_cli(*argv, who="coordinator")
-        assert r.returncode and "reserved" in r.stderr and "streamer" in r.stderr, r.stderr
+    r = run_cli("bench", "record", "--class", "code", "--engine", "tt", "--model", "x/res", "--pass", "1", "--n", "12", "--set", "r", "--origin", "claude:opus", who="coordinator")
+    assert r.returncode and "reserved" in r.stderr and "streamer" in r.stderr, r.stderr
     run_cli("stream", "new", "s", "g", "--engine", "claude", "--model", "opus", who="coordinator")
-    assert run_cli("stream", "set", "s", "--engine", "tt", "--model", "x/res", who="coordinator").returncode
+    assert run_cli("stream", "set", "s", "--engine", "tt", "--model", "x/kimi", who="coordinator").returncode        # no stream runs on a hosted model
     assert agent("s")["model"] == "opus"
     r = run_cli("stream", "set", "s", "--model", "sonnet", "--effort", "high", who="coordinator")      # was a KeyError 'engine'
     assert r.returncode == 0 and (agent("s")["engine"], agent("s")["model"], agent("s")["effort"]) == ("claude", "sonnet", "high"), r.stderr
     assert agent("s")["inbox"][0]["from"] == "ttp2"                     # handed over, told so
-    r = run_cli("stream", "set", "s", "--model", "tt:x/kimi", who="coordinator")       # was stored as tt:tt:x/kimi
-    assert r.returncode and "--engine tt --model x/kimi" in r.stderr and agent("s")["model"] == "sonnet"
+    r = run_cli("stream", "set", "s", "--model", "codex:x", who="coordinator")       # was stored as codex:codex:x
+    assert r.returncode and "--engine codex --model x" in r.stderr and agent("s")["model"] == "sonnet"
     r = run_cli("stream", "tell", "s", "--now", "go on", who="coordinator")             # was sent as text, and woke a finished stream
     assert r.returncode and "no option --now" in r.stderr and "Nothing was sent" in r.stderr and "go on" not in str(agent("s")["inbox"])
     assert run_cli("stream", "tell", "s", "use", "-x", "-", "a -- b", "--", "--now is the flag", who="coordinator").returncode == 0
     assert agent("s")["inbox"][-1]["text"].endswith("--now is the flag")
     with pytest.raises(SystemExit):
         route.model_cfg("tt", "x/res")                               # the bench runner's way to a model
-    assert "reserved" in daemon.tt_hold({}, {"engine": "tt", "model": "x/res"})     # a stream already on it does not start
     assert "x/res" in run_cli("route").stdout and "streamer" in run_cli("route").stdout
 
 
@@ -1894,54 +1850,16 @@ def test_hosted_turns_at_once_follow_the_time_lost_to_waiting(home, monkeypatch)
     assert bridge.turns_max() == 6                                           # a higher floor set by hand counts at once
 
 
-def test_routing_skips_a_hosted_model_that_is_out_and_a_held_stream_moves_on(monkeypatch):
-    rows = [{"engine": e, "model": m, "effort": "", "pass": 12, "n": 12, "set": "r", "origin": "claude:opus", "secs": s, "valid": True}
-            for e, m, s in (("claude", "opus", 100), ("tt", "x/full", 100), ("tt", "x/free", 200))]
-    store.write_json(route.path(), {"bench": {"code": rows}, "routed": ["code"]})
-    assert route.pick("code")[0]["model"] == "x/full"
-    bridge.take_out("x/full", "429", store.now() + 600)
-    spec, why = route.pick("code")
-    assert spec["model"] == "x/free" and "x/full" in why and "room" in why, why
-    a = {"name": "s", "role": "stream", "class": "code", "engine": "tt", "model": "x/free", "session": "old", "started": True,
+def test_a_stream_put_on_another_model_keeps_its_session_unless_codex_is_in_it():
+    a = {"name": "s", "role": "stream", "engine": "claude", "model": "opus", "effort": "high", "session": "old", "started": True, "warm": 5, "not_before": 9,
          "inbox": [], "last_result": "fixed the parser; next: the tests"}
-    store.write_json(route.path(), {"bench": {"code": rows, "mechanical": [{**rows[1], "model": "x/backup"}]}, "routed": ["code"]})
-    bridge.take_out("x/free", "429: quota", store.now() + 600)                # its model hit the hourly quota mid-turn
-    assert daemon.tt_hold({}, a) == "" and a["model"] == "x/free"             # a backup has room: the turn starts, the bridge hands over its calls
-    bridge.take_out("x/backup", "404: gone", store.now() + 600)
-    b, held = dict(a, inbox=[]), daemon.tt_hold({}, a)
-    assert "x/free" in held and "quota" in held and a["engine"] == "claude" and a["model"] == "opus", held   # the next row with room
-    assert a["session"] == "old" and a["started"] and "Same session" in a["inbox"][0]["text"]     # it goes on with its whole context
-    daemon.after_fail("p", {}, a, {"usd": 0, "session": "", "no_session": False, "error": "400 thinking block"}, {"messages": []})
-    assert a["session"] != "old" and not a["started"] and "next: the tests" in a["inbox"][0]["text"]  # that failed: fresh, with the hand-off
-    assert not any("Same session" in m["text"] for m in a["inbox"])
-    c = dict(b, inbox=[], **{"class": "mechanical", "engine": "claude", "model": "sonnet", "effort": "high"})
-    engine.hand_over(c, {"engine": "tt", "model": "x/free", "effort": ""})
-    assert c["home"]["model"] == "sonnet" and c["session"] == "old"
-    assert "what it ran on before" in daemon.tt_hold({}, c) and (c["model"], c["effort"], "home" in c) == ("sonnet", "high", False)   # no room
-    assert [("sonnet" in m["text"], "x/free (" not in m["text"]) for m in c["inbox"]] == [(True, True)]      # told of the last move only
-    bad, meta = {"usd": 0, "session": "", "no_session": False, "error": "500 upstream"}, {"messages": [], "engine": "tt", "model": "x/free"}
-    d = dict(c, inbox=[], engine="tt", model="x/free", home={"engine": "claude", "model": "haiku", "effort": ""})
-    daemon.after_fail("p", {}, d, bad, meta)                       # a failed turn there: back at once, in its session, still counted
-    assert (d["model"], d["session"], d["started"], d["not_before"], d["fails"]) == ("haiku", "old", True, 0, 1) and "the turn on x/free failed: 500 upstream" in d["inbox"][0]["text"]
-    for home in ({}, {"home": {"engine": "claude", "model": "fable", "effort": ""}}):       # made on the hosted model, or came from Fable, which only
-        d = dict(c, inbox=[], engine="tt", model="x/free", fails=0, **home)                 # the user orders: the class default
-        daemon.after_fail("p", {}, d, bad, meta)
-        assert (d["engine"], d["model"]) == ("claude", "sonnet")
-    d = dict(c, inbox=[], engine="tt", model="x/free", fails=5)     # its sixth failure moves it: it is not also held for a day
-    daemon.after_fail("p", {}, d, bad, meta)
-    assert d["model"] == "sonnet" and d["status"] != "blocked" and not d["not_before"]
-    for r2, meta2, cap in ((bad, meta, "daily cap"), (bad | {"error": "gone with no exit code (killed or reboot)"}, meta, ""), (bad, meta | {"model": "x/a"}, "")):
-        with monkeypatch.context() as m:                             # Claude is held for money, a reboot, or the turn ran on another model: it stays
-            m.setattr(budget, "allow", lambda *_, **__: (not cap, cap, 1.0))
-            d = dict(c, inbox=[], engine="tt", model="x/free", moved_kept=True, fails=0)
-            daemon.after_fail("p", {}, d, r2, meta2)
-            assert d["model"] == "x/free" and d["not_before"] > store.now() and d["session"] != "old"      # a kept session that failed: a fresh one
-    d = dict(c, inbox=[], engine="claude", moved_kept=False, fails=0)     # a Claude turn that fails stays and waits, as before
-    daemon.after_fail("p", {}, d, bad, {"messages": [], "engine": "claude"})
-    assert d["model"] == "sonnet" and d["not_before"] > store.now() and not d["inbox"]
-    rows[0]["model"] = "fable"
-    store.write_json(route.path(), {"bench": {"code": rows}, "routed": ["code"]})
-    assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
+    b, c = dict(a, inbox=[]), dict(a, inbox=[], started=False)
+    engine.hand_over(a, {"engine": "claude", "model": "sonnet", "effort": "medium"})
+    assert (a["model"], a["session"], a["started"], a["warm"], a["not_before"]) == ("sonnet", "old", True, 0, 0) and "Same session" in a["inbox"][0]["text"]
+    engine.hand_over(b, {"engine": "codex", "model": "", "effort": ""})
+    assert b["session"] != "old" and not b["started"] and "next: the tests" in b["inbox"][0]["text"]
+    engine.hand_over(c, {"engine": "claude", "model": "sonnet", "effort": ""})       # it has no session yet
+    assert not c["started"] and "Same session" not in c["inbox"][0]["text"]
 
 
 def test_tt_clouds_list_is_read_daily_and_only_big_new_models_are_tested_in_steps(home, monkeypatch):
@@ -1999,14 +1917,14 @@ def test_tt_clouds_list_is_read_daily_and_only_big_new_models_are_tested_in_step
     for unread in (None, []):                                                                  # a list we could not read says nothing about a model
         listed = unread
         discover.look()
-        assert route.pick("mechanical")[0]["model"] == "x/old" and 82700 < store.now() - bridge.state()["read"] < 82900
+        assert route.plain()["model"] == "x/old" and 82700 < store.now() - bridge.state()["read"] < 82900
     # under the floor: no work, no backup, no judge, no benchmark, whatever its row says
     assert "27 billion" in route.reserved()["x/tiny-27B"] and "x/tiny-27B" not in list(bridge.line("x/old")) and not asked and looked_up == ["x/a", "x/old"]
     with pytest.raises(SystemExit):
         route.model_cfg("tt", "x/tiny-27B")
     listed, cards["x/new"] = ["x/a", "x/res", "x/new", "x/new-70b", "x/who"], 235
     discover.look()
-    assert route.pick("mechanical")[0]["model"] == "x/a" and route.load()["tt"]["default"] == "x/a" and not bridge.usable("x/old")
+    assert route.plain()["model"] == "x/a" and route.load()["tt"]["default"] == "x/a" and not bridge.usable("x/old")
     assert list(bridge.line("x/old")) == ["x/a"] and "x/old" not in route.load()["tt"]["models"] and "x/old" in route.load(gone=False)["tt"]["models"]
     assert asked == ["x/new"] * 3 and "x/new" not in route.load()["tt"]["models"] and kept == [("bench x/new", "p")]     # no work before it has a row
     assert route.model_cfg("tt", "x/new") == {"context": 128000}
@@ -2048,7 +1966,7 @@ def test_tt_clouds_list_is_read_daily_and_only_big_new_models_are_tested_in_step
     route.path().write_text(good)
     listed.append("x/old")
     discover.look()
-    assert route.pick("mechanical")[0]["model"] == "x/old" and bridge.usable("x/old")          # listed again: back as it was
+    assert route.plain()["model"] == "x/old" and bridge.usable("x/old")          # listed again: back as it was
 
 
 def test_pr_watch_reports_only_changes():
@@ -3159,7 +3077,7 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 4110, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 4040, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):
@@ -3872,6 +3790,18 @@ def test_a_stream_stopped_while_a_hosted_model_works_goes_on_with_its_own_model(
     assert budget.ledger()[-1]["engine"] == "claude" and agent("s")["inbox"] == []
 
 
+def test_a_wake_has_no_first_reader_while_the_hosted_turns_are_all_in_use(home, monkeypatch):
+    hosted_project(home)
+    run_cli("stream", "tell", "s", "go on", who="coordinator")
+    monkeypatch.setattr(do, "reader", lambda cfg, a: {"engine": "tt"})
+    got = []
+    monkeypatch.setattr(daemon, "start_turn", lambda *a: got.append(a[-1]))
+    for n in (bridge.turns_max() - 1, bridge.turns_max()):
+        monkeypatch.setattr(daemon, "machine_turns", lambda n=n: [{"engine": "tt", "who": "coordinator"}] * n)
+        daemon.stream_turn("p", store.project("p"), agent("s"))
+    assert got == [{"engine": "tt"}, None]
+
+
 def test_when_the_streams_own_model_reads_a_wake_itself(home, monkeypatch):
     hosted_project(home)
     wait = {"ts": 1, "from": "ttp2", "text": "Wait passed: x"}
@@ -3880,7 +3810,7 @@ def test_when_the_streams_own_model_reads_a_wake_itself(home, monkeypatch):
     assert do.reader(cfg, a)["engine"] == "tt"
     read = {"ts": 1, "from": "ttp2", "quiet": True, "reader": True, "text": "x"}
     assert do.reader(cfg, a | {"inbox": [read] * 4 + [wait]}) and not do.reader(cfg, a | {"inbox": [read] * 5 + [wait]})
-    for other in ({"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 130_000}, {"moved_kept": True}, {"inbox": [wait, wait | {"from": "user"}]},
+    for other in ({"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 130_000}, {"inbox": [wait, wait | {"from": "user"}]},
                   {"inbox": [wait | {"text": "Hosted task #3 passed"}]}, {"warm": store.now() - 3400},
                   {"inbox": [wait, wait | {"from": "github"}]}, {"inbox": [wait, wait | {"from": "coordinator", "quiet": True}]}, {"inbox": [wait | {"from": "coordinator", "for": "user"}]}):
         assert not do.reader(cfg, a | other), other

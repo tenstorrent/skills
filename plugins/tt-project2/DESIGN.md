@@ -57,16 +57,15 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    stream on Fable without the user's order (`--ordered`). Every change is written to chat.
 5. **Quality without stages.** A stream runs only the tests that cover its change, the wider suite
    once before human review, and exactly one review just before the PR is reported ready. The PR stays draft: only the user takes it out of draft, asks for reviewers or merges (the gh shim refuses those from agents).
-6. **Measured routing.** Hard work (research, optimize, planning, hard code: every class but those in
-   `routed`, by default only `mechanical`) stays on its class default, Opus (user, 12-22). A routed
-   class of work goes to the cheapest model whose pass rate on a valid
-   benchmark is within `margin` of the best, among equally cheap ones the fastest; with no valid row, the class
-   default, so an unmeasured model never gets work by accident. A row counts only with at least
+6. **Measured routing.** A stream runs on the default of its class: hard work (research, optimize,
+   planning, hard code) on Opus (user, 12-22), mechanical work on Sonnet. No stream runs on a hosted
+   model; those take plain work (`ttp2 do`, the first look at a wake): the fastest one that fails at
+   most `margin` of a valid benchmark's cases for plain work (class `mechanical`). With no valid row
+   none does, so an unmeasured model never gets work by accident. A row counts only with at least
    `min_n` cases known to be solvable: the model whose own past work produced them (the origin)
    passes at least `origin_min` of them on the same set. A set its own origin fails measures the cases or the
-   grader, not the models. Cases from a model cheaper than the class default are too easy to judge
-   that class. A row set aside by hand (`aside`) stays out, and hosted models in `tt.reserved` (kept
-   for other people's work) get no turn, stream or benchmark arm of ours.
+   grader, not the models. A row set aside by hand (`aside`) stays out, and hosted models in `tt.reserved` (kept
+   for other people's work) get no work or benchmark arm of ours.
    A hosted call that fails (404, 5xx, timeout, empty or broken answer) goes at once to the next
    model, inside the call: those with a valid row for plain work within `margin` of all it passes,
    fastest first, whose window holds the conversation. A 429 "server is full" passes within seconds
@@ -77,13 +76,9 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    Claude Code tries again). Then one probe brings it back. A benchmark's calls stay on its model.
    Hosted turns at once: `tt.turns`, one more every 10 minutes while calls are answered, all
    were in use and waiting for TT Cloud took at most 5% of the turns' time, one less when it took over
-   25%. How many calls were refused does not count: that is everybody's load. hosted.jsonl has a row for every call and move.
-   A stream none of them can take, or whose turn there failed, goes back to what it ran on before, else to its class's next
-   model (after a failed turn: the class default), in the same session (a Claude Code resume keeps
-   the whole context, hosted or not); a fresh session with its last report only to or from Codex, or
-   if that resume fails. Each move is logged. No stream changes models turn by turn: each change
-   writes its context to a cold cache, and whether a turn only waits or checks shows only at its end
-   (12-28: 3% of the largest stream's spend). A plain job gets its own `--class mechanical` stream.
+   25%. How many calls were refused does not count: that is everybody's load. hosted.jsonl has a row for every call and every change of what is used.
+   A stream put on another model (`ttp2 stream set`) keeps its session, unless it goes to or from
+   Codex. No stream changes models turn by turn: each change writes its context to a cold cache.
    TT Cloud's list of models is read once a day, and once more when a model answers 404. A name that is
    gone leaves every list at once and comes back when it is listed again. A model under `tt.min_b`
    (100) billion parameters is never used or tested; its size is in its name or on its public model
@@ -97,7 +92,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 4,110 lines (4,085 again when `tt.lot` comes out) and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is under 4,040 lines (4,015 when `tt.lot` comes out) and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts
@@ -109,7 +104,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Money | `ttp2/budget.py` | The cap for all projects on every machine (machines swap their day's figures through the hub), its gates by kind of work, project shares, self-ending raises, the ledger |
 | Judge | `ttp2/screen.py` | Decisions that need reading but no work, taken by Jev (a typed-decision model: a probability for a yes/no question, about 0.1 s and $0.00002) instead of a model turn; the fastest free hosted model with room stands in (by its measured answer time), and with no judge the safe side is taken. It decides whether a note or a tell to a waiting stream wakes its receiver, and whether what an agent waits for has happened or broken, read from its check's output (`ttp2 wait --cmd --when`), and which earlier ask a message to the user speaks of. It only records whether a coordinator turn did anything. The user's messages always wake. See The judge |
 | Report | `ttp2/report.py` | The status block on top of each coordinator turn, and the daily numbers |
-| Routing | `ttp2/route.py` | Model per class of work from benchmark rows that pass the validity rules |
+| Routing | `ttp2/route.py` | A stream's model from its class; the hosted model for plain work from benchmark rows that pass the validity rules |
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
 | Discovery | `ttp2/discover.py` | Once a day: which hosted models are gone, which are new, how big they are, the test of a new big one and the start of its benchmark |
@@ -172,7 +167,7 @@ a new one that gets the goal and the last report. A turn over its time limit is 
 at an estimated cost.
 
 When Claude's account limit is reached or its sign-in has ended, no failure is counted: all Claude
-turns on the machine wait, hosted ones go on, and every chat is told once, with the command only the
+turns on the machine wait, hosted work (`ttp2 do`, first readers) goes on, and every chat is told once, with the command only the
 user can run (`claude auth login`). One Claude turn tries every 15 minutes, or at once when the
 sign-in file changes; when it works, all go on and the chats are told.
 

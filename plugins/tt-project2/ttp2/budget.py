@@ -185,10 +185,8 @@ def exchange(got: dict) -> dict:
     return {store.host(): figure(), **{h: f for h, f in known.items() if h not in got}}
 
 
-def allow(kind: str, now: float | None = None, engine: str = "", project: str = "") -> tuple[bool, str, float]:
+def allow(kind: str, now: float | None = None, project: str = "") -> tuple[bool, str, float]:
     """May a turn of this kind start now? Returns (yes, why not, dollars it may spend)."""
-    if engine == "tt":
-        return True, "", 1e6          # a hosted model costs nothing per token: the money stop does not hold it
     cfg = load()
     (limit, _), start = cap(now, cfg), day_start(now, cfg)
     far = elsewhere(start).values()
