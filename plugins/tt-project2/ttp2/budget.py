@@ -14,7 +14,6 @@ DEFAULT = {"daily_usd": 1000.0,                # base cap for all projects on ev
     "work_stop": 0.98,                  # background work stops here; the rest is kept for the user's own messages
     "turn_usd": {"coordinator": 6.0, "stream": 30.0},   # most one turn may spend
     "max_parallel": 8,                  # stream turns at once on this machine, all projects together
-    "pace_alarm_x": 3.0,                # alarm when the last hour ran this many times the even pace
     "projects": {}}                     # project -> its budget, a share of a day's cap (`ttp2 budget share`): a yardstick, never a stop
 LAST_STRETCH = 0.10    # the last tenth of the cap before work stops: there, projects under their budget go first
 # $ per million input and cache-read tokens. Output costs 5x input, a 5-minute cache write 1.25x, a 1-hour one 2x.
@@ -43,7 +42,7 @@ def load() -> dict:
     cfg, got = dict(DEFAULT), store.read_json(path(), {}) or {}
     for k, v in (got.items() if isinstance(got, dict) else ()):
         cfg[k] = {**DEFAULT[k], **v} if isinstance(DEFAULT.get(k), dict) and isinstance(v, dict) else v
-    for k in ("daily_usd", "work_stop", "pace_alarm_x", "max_parallel"):
+    for k in ("daily_usd", "work_stop", "max_parallel"):
         cfg[k] = _num(cfg[k], DEFAULT[k])
     cfg["max_parallel"] = max(1, int(cfg["max_parallel"]))
     cfg["projects"] = {k: _num(v, 0) for k, v in cfg["projects"].items() if 0 < _num(v, 0) <= 1} if isinstance(cfg["projects"], dict) else {}

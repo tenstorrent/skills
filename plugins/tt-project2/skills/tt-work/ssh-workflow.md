@@ -45,7 +45,7 @@ ttp2 wait --cmd "ssh -o BatchMode=yes -o ConnectTimeout=15 <alias> test -e <work
 ```
 
 - The check exits 0 once the rc file exists, 1 while it does not, 255 while ssh fails.
-- `--every` is at least 30 s; `--minutes` is the time limit (default 60 with `--cmd`, at most 1440).
+- `--every` is 30 to 300 s; `--minutes` is the time limit (default 60 with `--cmd`, at most 1440).
 - Then end the turn; never poll in a loop.
 - On waking, read `job.rc` and quote the last 20 lines of `job.log` before diagnosing a failure.
 - tmux works too. On Slurm the job is an `sbatch` job (`slurm.md`); on a broker box the device

@@ -33,19 +33,20 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    would write its whole context again. A write costs 40 times a read, so an idle Claude session of 30k
    tokens or more gets a no-op 55 minutes after its last model call, at most 24 in a row (22 hours): the
    turn's own command with one step, every tool refused and nothing saved, so it reads the context and
-   the cache lasts another hour. It is no turn: it wakes nobody and changes no state, and the report
-   shows its cost on its own line. Measured 12-22..24, 48.5 hours at four in a row: 138 cold starts
+   the cache lasts another hour. It is no turn: it wakes nobody and changes no state. Measured
+   12-22..24, 48.5 hours at four in a row: 138 cold starts
    avoided ($113), 380 no-ops ($9); of the 34 still cold 22 were idle past the fourth ($17). Replay of
    434 idle gaps of 6 days: at most 4 nets $260, 8 $282, 16 $303, 24 $306, 48 $302. Compacting such a
    session before it cools costs a call and still leaves about 50k tokens to write; eight more no-ops
-   cost $0.20. The daily report shows the context each agent re-read per
-   call and the turns that started after the cache ran out, so both are tuned from measurements.
+   cost $0.20. The daily report shows the turns that started after the cache ran out, so both are
+   tuned from measurements.
    A session gets its role's rules once, when it starts: a resumed Claude Code session keeps the
    system prompt it began with (measured). So when a rules file changes, each running session's
    next turn opens with a line telling it to read the file again.
 2. **The loop is model-free.** The daemon holds no model. It starts turns, keeps clocks and reads
    exit codes. A wait costs nothing. The coordinator is woken only by the user, by a stream that is
-   done, blocked or spinning, by a stream's ask, by the daily review or by a spend alarm.
+   done, blocked or spinning, by a stream's ask, by open work that nobody moves or by the daily
+   review.
 3. **Never block on the user.** Projects decide engineering choices themselves; a stream's question
    goes to its coordinator. The user is asked only when a step could hurt people or they kept the
    call for themselves; such a question waits and is shown again in full once a day. The CLI's own question dialog is switched off,
@@ -119,6 +120,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | AI mark | `hooks/ai_tag.py`, `ttp2/ghshim.py` | No agent writes as the user. A PreToolUse hook in every Claude session of the user refuses a Slack, Jira, Confluence, mail or document call, and a plain `gh` or `curl` post, whose text does not end with "[Authored by AI]". It also holds back agents' progress posts (The judge, Posts). `ttp2 say` adds it to a draft under `POST to <link>:`. Not checked: edits under 500 characters inside an existing document, and files uploaded as base64 |
 | CLI | `ttp2/cli.py` | The user's chat and the agents use the same commands |
 | Links | `ttp2/links.py`, `hooks/check_links.py` | Every reference in chat is a link. An agent's `say` and `ask` get links for bare Jira keys (tenstorrent.atlassian.net unless the project's `links` map says otherwise), PR/issue numbers and commits of the project root's GitHub repo; a reference it cannot link refuses the post. The user's chat sessions get the same check, plus bare file paths, as a Stop hook; it never sends a reply back (it would show twice) but hands the missing links to the next one |
+| Long work | `hooks/handover.py` | In a chat of the user that ran `ttp2 listen`, what outlives the turn is refused and sent to the project: a workflow, a background subagent or command, a job started to run on, and in any subagent a command that works on a machine. Two ways out: hand it over with `ttp2 say`, or register it as an item (A stream's turn) and name its number in the call. Look-ups, the listener and the chat's own foreground commands pass. At the end of a turn, and after a compaction or restart, the chat is told what is still open; a turn does not end while an item it keeps is past its report time. An old ttp2 on that machine has no such hook: `ttp2 listen` prints the command that updates it, once a day; nothing updates it unasked, since the user's computer has rights the box must not reach |
 | Asks | `ttp2/cli.py`, `ttp2/report.py` | A question for the user is kept in `asks.json`. The harness, not the agent, adds its full text, recommendation and outcome to every message an agent posts with `say` that speaks of it. The user's own chat writes the question into its reply itself (SKILL.md); a hook does not add it, since hook text shows as raw "Stop says:" lines. See The judge for how it finds which |
 | Prompts | `prompts/` | Coordinator, stream, the two daily reviews, charter template |
 | Skills | `skills/` | The chat side, Tenstorrent boxes and devices, benchmarks, coding style |
@@ -135,9 +137,20 @@ that passed). It ends with one line:
 |---|---|
 | `STATE: done - ...` | tells the coordinator; with its next turn only, if the stream was done before and only other streams woke it, and the judge finds nothing to act on |
 | `STATE: blocked - ...` | tells the coordinator |
-| `STATE: waiting - ...` | wakes the stream when its `ttp2 wait` check passes, its PR changes, an ask is answered or the time is up. A wait with nothing set to end it is ended after 30 minutes |
+| `STATE: waiting - ...` | wakes the stream when its `ttp2 wait` check passes, its PR changes, an ask is answered or the time is up. A wait with nothing set to end it is ended after 30 minutes, then at doubling gaps up to a day. A check that reaches nothing (ssh, tunnel, host key) wakes it within 30 minutes; one that prints the same for 4 hours, too: is the job still there? `ttp2 wait --minutes` over 30 for something that runs is refused: it needs a `--cmd` |
 | `STATE: working - ...` | continues it at once, eight times at most, then tells the coordinator it is spinning |
 | none | tells the coordinator |
+
+Open work that nobody moves, checked by the daemon with no model: an open item of the work list, or a stream with none, whose owner
+had no turn for 30 minutes and has nothing set to wake it (stopped: whatever is set). The coordinator is woken; 30 minutes later, if
+nothing moved, the user reads it in chat, once, and the coordinator is woken again, then at doubling gaps up to a day, until the item is
+given to a stream, reported on or closed. A stream with a live wait, a watched PR or an open ask counts as at work. The coordinator's
+own wait excuses none of its items, nor does the wait that ttp2 sets for a stream which again set none. Work that must rest gets a time
+to report: `ttp2 item report <n> "<why>" --within <minutes>`.
+
+Work a chat of the user keeps, because only its machine reaches the box, is an item too: `ttp2 item add "<goal>" --chat <name> --next
+--check --within <minutes, at most 120>`. When its report is due, that chat hears it (a chat line only its listener prints), 30 minutes
+later the user and the coordinator, also when the chat or its machine is gone. `ttp2 item report` or `done` moves it on.
 
 At most `max_parallel` stream turns (8) run at once on a machine. One that carries the user's own
 message, or one the coordinator passed on in a turn the user's message woke, may use 4 slots more
@@ -146,8 +159,10 @@ message, or one the coordinator passed on in a turn the user's message woke, may
 A failed turn is retried with growing pauses (up to 30 minutes). After three failures the
 coordinator is told; after six a stream is held for a day, until someone writes to it. A turn that
 stops at its own spend limit is not retried: the coordinator decides whether going on is worth the
-money. A session the CLI can no longer resume is replaced by a new one that gets the goal and the
-last report. A turn over its time limit is stopped and counted at an estimated cost.
+money. The coordinator itself, stopped at its limit, goes on after one hour, then two, four and so
+on up to a day, or at once on the user's word. A session the CLI can no longer resume is replaced by
+a new one that gets the goal and the last report. A turn over its time limit is stopped and counted
+at an estimated cost.
 
 When Claude's account limit is reached or its sign-in has ended, no failure is counted: all Claude
 turns on the machine wait, hosted ones go on, and every chat is told once, with the command only the
@@ -273,11 +288,10 @@ daemon look for them.
 | Benchmarks | at most 10% of the cap |
 | Harness self-work | at most 5%; only work the harness starts by itself (daily review, clean-up), not items the user or lead ordered |
 | One project | its budget (`ttp2 budget share <project> 0.3`, the user's) is a yardstick, never a stop while the total has room: past it, the coordinator hears so once a day with the numbers. Only in the last 10% before work stops (88-98%) does a project past its budget give way to those still under theirs |
-| A stream that misbehaves | stops alone, never its project; the coordinator hears which rule fired and that a message to it lifts the stop. Rules: 8 turns in a row ending `working`; 3 turns in a row ending `waiting` with nothing set to wake it; a turn that reaches its own limit ($30); 6 failed turns in a row (held a day). Benchmarks past 10% of the day hold bench turns until the reset |
-| Held for money | each turn money holds is logged once per agent, rule and day; `ttp2 report` counts them per project and rule |
+| A stream that misbehaves | stops alone, never its project; the coordinator hears which rule fired and that a message to it lifts the stop. Rules: 8 turns in a row ending `working`; a turn that reaches its own limit ($30); 6 failed turns in a row (held a day). Benchmarks past 10% of the day hold bench turns until the reset |
+| Held for money | said in chat once a day per rule, by the daemon and with no model |
 | One turn | at most $6 (coordinator), $30 (stream), and never more than what is left |
 | A raise | needs an amount, hours (24 at most) and a reason; ends by itself |
-| Spending fast | an hour above three times the even pace tells the coordinators of the five largest spenders, at most every 6 hours |
 
 Known limits: turns that are already running when the cap is reached may finish, so a day can end
 over the cap by at most the running turns' own limits. Agents run as the same operating-system user

@@ -7,7 +7,7 @@ Once a day the daemon sends you the report for the last day and the last seven. 
    both sides. Never divide cost by delivered items: they differ too much.
 2. Find the largest waste and name its cause. Look for: turns that produced nothing; streams that
    wait on things that cannot happen; the same work done twice; many cold starts; a coordinator
-   share above a tenth of spend; waste over a tenth of spend; items open for days; asks the
+   share above a tenth of spend; waste over a tenth of spend; items open for days (`ttp2 item ls` lists them); asks the
    user had to answer that you could have decided.
 3. Fix that cause today, with a change you can point to: stop or merge a stream, rewrite a goal,
    delete a rule. Write down the number you expect to move, and check it in tomorrow's review.

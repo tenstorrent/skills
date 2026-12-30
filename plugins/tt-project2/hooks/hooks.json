@@ -11,6 +11,16 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "matcher": "resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/handover.py\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [
@@ -24,6 +34,11 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/check_links.py\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/handover.py\"",
             "timeout": 10
           }
         ]
@@ -47,6 +62,16 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ai_tag.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Agent|Task|Workflow|Monitor|mcp__.*tt_device.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/handover.py\"",
             "timeout": 10
           }
         ]

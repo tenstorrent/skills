@@ -7,14 +7,15 @@ session: on 12-21 a chat sat 10 h with messages unread. Two hooks:
   resume  (SessionStart "resume", asyncRewake): a restarted session that listened wakes by itself and starts it again.
   stop    (Stop): a turn of such a session does not end while no listener for its project runs.
 
-`install` writes both, and the link check (Stop and UserPromptSubmit), into ~/.claude/settings.json, pointing at the installed copy, unless the
-tt-project2 plugin is enabled there (its hooks.json has them). Agents' own sessions (TTP2_WHO set) are left alone."""
+`install` writes both, the link check (Stop and UserPromptSubmit) and the check for long work (handover.py) into ~/.claude/settings.json,
+pointing at the installed copy, unless the tt-project2 plugin is enabled there (its hooks.json has them). Agents' own sessions (TTP2_WHO set) are left alone."""
 from __future__ import annotations
 
 import json, os, re, shlex, subprocess, sys, time
 from pathlib import Path
 
 LISTEN = re.compile(r'"command":\s*"((?:[^"\\]|\\.)*\bttp2 listen (?:[^"\\]|\\.)*)"')
+LONG = "Bash|Agent|Task|Workflow|Monitor|mcp__.*tt_device.*"         # the tools that can start work which outlives a turn (handover.py)
 
 
 def listener(transcript: str) -> tuple[str, str, str] | None:
@@ -67,9 +68,12 @@ def install(lib: Path) -> str:
         run = lambda f, *a: f'python3 "{lib}/hooks/{f}"' + "".join(f" {x}" for x in a)  # noqa: E731
         hooks.setdefault("SessionStart", []).append({"matcher": "resume", "hooks": [
             {"type": "command", "command": run("keep_listening.py", "resume"), "asyncRewake": True, "timeout": 60}]})
+        hooks["SessionStart"].append({"matcher": "resume|compact", "hooks": [{"type": "command", "command": run("handover.py"), "timeout": 10}]})
         hooks.setdefault("Stop", []).append({"hooks": [{"type": "command", "command": run("keep_listening.py", "stop"), "timeout": 10},
-                                                       {"type": "command", "command": run("check_links.py"), "timeout": 10}]})
+                                                       {"type": "command", "command": run("check_links.py"), "timeout": 10},
+                                                       {"type": "command", "command": run("handover.py"), "timeout": 10}]})
         hooks.setdefault("PreToolUse", []).append({"matcher": "mcp__.*|Bash", "hooks": [{"type": "command", "command": run("ai_tag.py"), "timeout": 10}]})
+        hooks["PreToolUse"].append({"matcher": LONG, "hooks": [{"type": "command", "command": run("handover.py"), "timeout": 10}]})
         hooks.setdefault("UserPromptSubmit", []).append({"hooks": [{"type": "command", "command": run("check_links.py", "prompt"), "timeout": 10}]})
     if not hooks:
         del cfg["hooks"]

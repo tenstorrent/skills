@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pwd
+import re
 import signal
 import shutil
 import subprocess
@@ -229,13 +230,10 @@ def test_raise_ends_by_itself_and_agents_cannot_raise(monkeypatch):
         budget.set_base(900)
 
 
-def test_cap_change_and_fast_spending_reach_the_coordinator_not_the_chat(home):
+def test_a_cap_change_reaches_the_coordinator_not_the_chat(home):
     new_project(home)
     budget.set_base(250)
-    assert any("changed from $1000 to $250" in t for t in quiet_events())
-    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 200.0})
-    daemon.pace_alarm()
-    assert store.rows(store.pdir("p") / "events.jsonl")[-1]["text"].startswith("Spending fast: $200") and not chat_texts()
+    assert any("changed from $1000 to $250" in t for t in quiet_events()) and not chat_texts()
 
 
 # ---------------------------------------------------------------- the loop
@@ -594,7 +592,7 @@ def test_an_idle_session_is_kept_warm_by_a_noop_that_is_no_turn(home):
     assert row["ran"] == "claude-opus-5-6" and row["usd"] == round((4 * (2 + 5 * 4 + 2 * 100) + .2 * 90_000) / 1e6, 4)
     full = report.full("p", 1)
     assert " turns and 4 no-ops" in full
-    assert "4 no-ops, $0.08, 0 missed the cache" in full and "warm $" not in full
+    assert "warm $" not in full
     assert "Cold starts" in full and "): 0 of" in full
     run_cli("stream", "tell", "a", "more", who="coordinator")
     spin(lambda: agent("a")["turns"] == before["turns"] + 1 and agent("a")["status"] != "running")
@@ -1014,29 +1012,36 @@ def test_turn_that_hits_its_spend_limit_is_not_retried(home):
     assert not chat_texts()                                         # the coordinator steers it, the user need not
 
 
-def test_coordinator_stopped_at_its_limit_goes_on_by_itself_twice(home):
+def test_coordinator_stopped_at_its_limit_goes_on_by_itself_after_an_hour(home):
     new_project(home, goal="plan\nHIT_LIMIT")
-    for n in (1, 2, 3):
-        spin(lambda: agent("coordinator")["turns"] == n and agent("coordinator")["status"] == "idle")
-        a = agent("coordinator")
-        assert sum("goes on at the next event" in t for t in chat_texts()) == (n == 3)      # the user hears it only when it stops for good
-        assert a["limits"] == n and (a["not_before"] > store.now() + 500) == (n <= 2)
-        if n < 3:
-            daemon.step("p")
-            assert agent("coordinator")["status"] == "idle"             # it waits out its pause first
-            (store.home() / "fake-reply").write_text("x")
-            with store.agent("p", "coordinator") as b:
-                b["not_before"] = 0                                     # the pause is over
-            store.event("p", "note", "HIT_LIMIT", wake=True)            # and the next turn stops at its limit too
+    spin(lambda: agent("coordinator")["turns"] == 1 and agent("coordinator")["status"] == "idle")
     for _ in range(5):
         daemon.step("p")
-        time.sleep(0.1)
-    assert agent("coordinator")["turns"] == 3                           # after two tries nothing wakes it by itself
+    assert agent("coordinator")["turns"] == 1 and agent("coordinator")["not_before"] > store.now() + 3000 and len(chat_texts()) == 1      # it waits out its pause first
+    for n, pause in ((2, 7200), (3, 14400)):                            # again at its limit: each time a longer pause
+        run_cli("say", "p", "HIT_LIMIT")
+        spin(lambda: agent("coordinator")["turns"] == n and agent("coordinator")["status"] == "idle")
+        assert pause - 60 < agent("coordinator")["not_before"] - store.now() <= pause
+    (store.home() / "fake-reply").write_text("x")
     run_cli("say", "p", "go on")
-    with store.agent("p", "coordinator") as b:
-        b["not_before"] = store.now() + 900
     spin(lambda: agent("coordinator")["turns"] == 4)                    # the user never waits out a pause
-    assert agent("coordinator")["limits"] == 0
+    assert agent("coordinator")["not_before"] == agent("coordinator")["limits"] == 0
+
+
+def test_a_check_that_fails_does_not_keep_the_others_from_looking(home, monkeypatch):
+    new_project(home)
+    looked = []
+    for name in ("run_waits", "run_prs", "stalled"):
+        def fails(*_a, name=name):
+            looked.append(name)
+            raise [BlockingIOError, SystemExit, KeyError][len(looked) - 1](11)
+        fails.__name__ = name
+        monkeypatch.setattr(daemon, name, fails)
+    monkeypatch.setattr(daemon, "daily", lambda *_a: looked.append("daily"))
+    monkeypatch.setattr(daemon, "coordinator_turn", lambda *_a: looked.append("turn"))
+    daemon.step("p")
+    assert looked == ["run_waits", "run_prs", "stalled", "daily", "turn"]
+    assert "stalled failed, going on" in (store.home() / "daemon.log").read_text()
 
 
 def test_first_turn_that_fails_after_it_made_its_session_resumes_it(home):
@@ -1066,19 +1071,17 @@ def test_stream_that_keeps_failing_is_held(home):
     assert agent("s")["not_before"] == 0 and agent("s")["fails"] == 0   # a word from the coordinator retries now
 
 
-def test_waiting_on_nothing_ends_blocked_not_in_a_loop(home):
+def test_waiting_on_nothing_is_ended_later_each_time(home):
     new_project(home)
     (store.home() / "fake-reply").write_text("STATE: waiting - for something")
     run_cli("stream", "new", "s", "goal", who="coordinator")
     pauses = []
-    for n in (1, 2):
+    for n in (1, 2, 3):
         spin(lambda: agent("s")["turns"] == n and agent("s")["status"] == "waiting")
         pauses.append(agent("s")["wait"]["deadline"] - store.now())
         with store.agent("p", "s") as b:
             b["wait"]["deadline"] = 0
-    assert pauses[1] > 1.9 * pauses[0]                              # each pause is longer
-    spin(lambda: agent("s")["turns"] == 3 and agent("s")["status"] == "blocked")
-    assert not agent("s").get("wait")
+    assert 1700 < pauses[0] < 1801 and pauses[1] > 1.9 * pauses[0] and pauses[2] > 1.9 * pauses[1]        # each pause is longer
 
 
 def test_turn_cost_is_the_rise_of_the_session_bill():
@@ -1193,7 +1196,7 @@ def aged(name, secs):
 
 
 def set_stream(name, status, **more):
-    store.write_json(store.agent_path("p", name), {"name": name, "role": "stream", "status": status, "inbox": [], "engine": "claude", "turns": 1, **more})
+    store.write_json(store.agent_path("p", name), {"name": name, "last_end": store.now(), "role": "stream", "status": status, "inbox": [], "engine": "claude", "turns": 1, **more})
 
 
 def test_a_chat_line_goes_to_the_stream_it_names_and_the_coordinator_only_hears_of_it(home, monkeypatch, capsys):
@@ -1492,8 +1495,6 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
     screen.REST["jev"] = 0.0                                          # a process the output calls gone, with no result, is broken too
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({"met": 0.2, "broken": 0.3, "gone": 0.95}, 0))
     assert screen.met("p", "s", "the build finished", 0, "step 4 of 9\nbuilder is not running") == ("broken", "judge jev")
-    got = report.full("p")
-    assert "Judge calls on waits (p): 5: 1 said it had happened, 2 that it broke, 2 not yet (no model turn), 1 got no answer, $0.0001." in got
 
 
 def test_stop_holds_for_a_running_stream(home):
@@ -1614,12 +1615,10 @@ def test_long_rows_and_long_check_output(home):
 def test_cap_notice_is_said_once_per_reason(home):
     new_project(home)
     for _ in range(4):
-        daemon.cap_notice("p", "s", "daily cap: reached", True)
-        daemon.cap_notice("p", "s", "daily cap: reached", False)
-        daemon.cap_notice("p", "b", "bench share: used", False)
+        daemon.cap_notice("p", "daily cap: reached", True)
+        daemon.cap_notice("p", "daily cap: reached", False)
+        daemon.cap_notice("p", "bench share: used", False)
     assert sum("held for money" in t for t in chat_texts()) == 3
-    assert [r["who"] + " " + r["rule"] for r in store.rows(store.pdir("p") / "held.jsonl")] == ["s daily cap", "b bench share"]
-    assert "Turns held for money (p, once per agent, rule and day): daily cap 1, bench share 1." in report.full("p")
 
 
 def test_agent_left_running_by_a_crash_is_healed(home):
@@ -1642,32 +1641,6 @@ def test_working_state_continues_but_not_forever(home):
     spin(lambda: agent("s")["status"] == "blocked")
     assert agent("s")["turns"] == 2                                 # stopped at the limit, not looping on
     assert any(e["kind"] == "stream_spinning" for e in store.rows(store.pdir("p") / "events.jsonl"))
-
-
-def test_a_wait_is_spinning_when_it_stands_long_or_keeps_waking_fast(home, monkeypatch):
-    new_project(home)
-    run_cli("stream", "new", "s", "goal", who="coordinator")
-    clock, cfg, meta = [1e9], store.project("p"), {"engine": "claude"}
-    monkeypatch.setattr(store, "now", lambda: clock[0])
-    alarms = lambda: sum(e["kind"] == "stream_spinning" for e in store.rows(store.pdir("p") / "events.jsonl"))
-
-    def turns(why, n, gap_h, sender="ttp2"):
-        meta["messages"] = [{"from": sender, "text": "x"}]
-        for _ in range(n):
-            with store.agent("p", "s") as a:
-                a["wait"] = {"cmd": None, "note": "x"}
-                daemon.after_ok("p", cfg, a, {"result": f"STATE: waiting - {why}", "session": None}, meta)
-            clock[0] += gap_h * 3600
-    turns("CI on PR 5", 7, 1)                                       # a sound hourly wait, set again: 6 h, quiet
-    assert alarms() == 0
-    turns("CI on PR 5", 4, 1)                                       # still the same wait after 8 h: told once
-    assert alarms() == 1
-    turns("route to f202", 1, 2)
-    turns("route to f202", 6, 0.1)                                  # later woken 4 times in under an hour, no progress: told once
-    assert alarms() == 2
-    turns("clips on g30u02", 6, 0.1, "renders")                     # other agents' messages woke it, not its wait: quiet (7 false alarms on 12-28)
-    turns("DC shift tomorrow", 2, 9)                                # one long wait that ended once: quiet
-    assert alarms() == 2
 
 
 # ---------------------------------------------------------------- pieces
@@ -2412,13 +2385,291 @@ def test_a_chat_that_listens_is_woken_after_a_restart_and_cannot_end_a_turn_with
         subprocess.run([sys.executable, str(hook), "install", "/h/.tt-project2/lib/current"], env=env, check=True)
     got = json.loads(st.read_text())
     assert got["model"] == "opus" and got["hooks"]["Stop"][0]["hooks"][0]["command"] == "mine.sh" and len(got["hooks"]["Stop"]) == 2
-    assert got["hooks"]["SessionStart"] == [{"matcher": "resume", "hooks": [{"type": "command", "command":
-        'python3 "/h/.tt-project2/lib/current/hooks/keep_listening.py" resume', "asyncRewake": True, "timeout": 60}]}]
+    assert got["hooks"]["SessionStart"][0] == {"matcher": "resume", "hooks": [{"type": "command", "command":
+        'python3 "/h/.tt-project2/lib/current/hooks/keep_listening.py" resume', "asyncRewake": True, "timeout": 60}]}
     assert got["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].endswith('check_links.py" prompt')   # the link note reaches the next reply
-    assert len(got["hooks"]["PreToolUse"]) == 1 and got["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith('/hooks/ai_tag.py"')
+    assert got["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith('/hooks/ai_tag.py"')
+    plugin = json.loads((LIB / "hooks" / "hooks.json").read_text())["hooks"]        # both ways to get the hooks register the same ones
+    flat = lambda hs: [(ev, g.get("matcher"), h["command"].split("/hooks/")[1]) for ev, gs in sorted(hs.items()) for g in gs for h in g["hooks"] if "/hooks/" in h["command"]]  # noqa: E731
+    assert flat(got["hooks"]) == flat(plugin) and sum("handover.py" in x[2] for x in flat(plugin)) == 3
     st.write_text(json.dumps(got | {"enabledPlugins": {"tt-project2@tenstorrent-skills": True}}))
     subprocess.run([sys.executable, str(hook), "install", "/h/.tt-project2/lib/current"], env=env, check=True)
     assert json.loads(st.read_text())["hooks"] == {"Stop": [{"hooks": [{"type": "command", "command": "mine.sh"}]}]}
+
+
+LISTENER = "ttp2 listen quad --chat quad --once"
+
+
+def handover(tmp_path, event, rows=(), listens=LISTENER, who=None, **d):
+    """What hooks/handover.py answers, on inputs shaped as Claude Code 2.1.356 sent them (12-30)."""
+    row = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "l", "name": "Bash", "input": {"command": listens, "run_in_background": True}}]}}
+    (t := tmp_path / "chat.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (row, *rows)))
+    env = {k: v for k, v in os.environ.items() if k != "TTP2_WHO"} | {"HOME": str(tmp_path)} | ({"TTP2_WHO": who} if who else {})
+    r = subprocess.run([sys.executable, str(LIB / "hooks" / "handover.py")], capture_output=True, text=True, env=env,
+                       input=json.dumps({"session_id": "s1", "transcript_path": str(t), "cwd": "/x", "hook_event_name": event, **d}))
+    assert r.returncode == 0 and "systemMessage" not in r.stdout, r.stderr
+    return json.loads(r.stdout) if r.stdout else None
+
+
+def used(i, name, result, **args):
+    """A tool call and its result, as a transcript has them."""
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": name, "input": args}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": "ok"}]}, "toolUseResult": result}]
+
+
+def test_long_work_cannot_live_in_a_chat_that_serves_a_project(tmp_path):
+    """User 12-30, #182: two machines stood idle for nine hours after a chat's background subagent had ended its turn."""
+    def call(tool, sub=False, **args):
+        more = {"agent_id": "a1", "agent_type": "general-purpose"} if sub else {}
+        got = handover(tmp_path, "PreToolUse", tool_name=tool, tool_input=args.pop("args", args), **more, **also)
+        return got and got["hookSpecificOutput"]["permissionDecision"] == "deny" and got["hookSpecificOutput"]["permissionDecisionReason"]
+    also: dict = {}
+    agent_ = {"description": "trip repro", "prompt": "run it on b20u08", "subagent_type": "general-purpose"}
+    why = call("Agent", args=agent_ | {"run_in_background": True})
+    assert "subagent in the background outlives the turn" in why and '`ttp2 say quad "[Mac chat note, not typed by the user]' in why
+    refused = [("Agent", False, agent_), ("Workflow", False, {"script": "x"}), ("Monitor", False, {"command": "ssh b tail -f run.log"}),
+               ("mcp__tt-device-mcp__tt_device_job_run_bg", False, {"command": "pytest"}), ("mcp__tt-device-mcp__tt_device_job_run", True, {"command": "pytest"})]
+    refused += [("Bash", False, {"command": c, "run_in_background": True}) for c in ("ssh b20 ./repro.sh", "sleep 600; ssh b20 tail run.log", "pytest tests", LISTENER + "; ssh b20 ./repro.sh")]
+    refused += [("Bash", False, {"command": c}) for c in ("ssh b20 'nohup ./repro.sh > log 2>&1 &'", "nohup ./x &", "ssh b20 'tmux new -d -s r ./repro.sh'", "ssh login sbatch job.sh", "(./long.sh > o 2>&1 &)",
+                                                         "ssh b20 <<'EOF'\nsetsid ./repro.sh\nEOF", "ssh -f b20 ./repro.sh", "ssh -o BatchMode=yes -nf b20 ./repro.sh",
+                                                          "docker run --rm -d img ./repro.sh", "systemd-run --user ./repro.sh", "screen -S r -dm ./repro.sh")]
+    refused += [("Bash", True, {"command": c}) for c in ("ssh b20 ./repro.sh", "ssh b20 'sleep 1200; tail run.log'", "exabox-ssh b20 make", "sbatch job.sh")]
+    for tool, sub, args in refused:
+        assert call(tool, sub, args=args), (tool, sub, args)
+    fine = [("Agent", False, agent_ | {"run_in_background": False}), ("Agent", False, agent_ | {"subagent_type": "Explore"}), ("Read", False, {"file_path": "/x"})]
+    fine += [("Bash", False, {"command": c, "run_in_background": True}) for c in (LISTENER, "ttp2 listen quad --chat quad --once 2>&1 | tail -40", "grep -r foo .",
+                                                                                   "~/.tt-project2/bin/ttp2 listen quad --once", "PATH=$HOME/.tt-project2/bin:$PATH ttp2 listen quad --once",
+                                                                                   'export PATH="$HOME/bin:$PATH"; ttp2 listen quad --once')]
+    fine += [("Bash", False, {"command": c}) for c in ("ssh b20 ./repro.sh", "git commit -m 'nohup & setsid stay out of chats'", 'ttp2 say quad "it ran with nohup ./x & on b20"', "make && ls", "a & b & wait", "crontab -l",
+                                                      "ttp2 say quad - <<'EOF'\nssh b20 nohup ./x &\nEOF", "gh pr view 5", "x > o 2>&1", "ssh b20 tail -5 nohup.out", "ssh b20 cat batch.log", "ssh b20 ls /data/batch", "ssh b20 make |& tee log",
+                                                      "git commit -m 'A & B' && ssh b20 git pull", "ssh -fN -L 8080:b20:80 login", "docker run --rm --device /dev/x img ./x")]
+    fine += [("Bash", True, {"command": c}) for c in ("ssh b20 tail -n 20 run.log", "git log", "pytest tests/test_x.py", "ssh b20 'ps aux | grep repro'")]
+    for tool, sub, args in fine:
+        assert not call(tool, sub, args=args), (tool, sub, args)
+    for also in ({"listens": "ls"}, {"who": "s"}):             # any other chat, and agents' own sessions
+        assert not any(call(tool, sub, args=args) for tool, sub, args in refused[:3])
+
+
+def test_a_chat_hears_at_the_end_of_a_turn_and_after_a_compaction_what_it_left_open(tmp_path):
+    tasks = [{"id": "b1", "type": "shell", "status": "running", "description": "listen", "command": LISTENER},
+             {"id": "a1", "type": "subagent", "status": "running", "description": "trip repro", "agent_type": "general-purpose"},
+             {"id": "a2", "type": "subagent", "status": "running", "description": "look up", "agent_type": "Explore"}, {"id": "a3", "type": "subagent", "status": "completed", "description": "over"}]
+    end = lambda **d: handover(tmp_path, "Stop", **{"background_tasks": tasks, "stop_hook_active": False} | d)  # noqa: E731
+    assert end(background_tasks=tasks[:1]) is None and end(listens="ls") is None and end(who="s") is None and end(stop_hook_active=True) is None
+    got = end()
+    assert got["decision"] == "block" and "watched by nobody else: subagent: trip repro. In a chat" in got["reason"] and "ttp2 say quad" in got["reason"]
+    assert end() is None                                                # once for each
+    assert "shell: soak" in end(background_tasks=tasks + [{"id": "b2", "type": "shell", "status": "running", "description": "soak", "command": "ssh b ./soak"}])["reason"]
+
+    over = {"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\n<task-id>x</task-id>\n<tool-use-id>t2</tool-use-id>\n<status>completed</status>\n</task-notification>"}
+    rows = [*used("t1", "Agent", {"isAsync": True, "status": "async_launched"}, description="trip repro"), *used("t2", "Agent", {"isAsync": True}, description="ended one"),
+            *used("t3", "Bash", {"stdout": ""}, command="ssh b ./x", description="in front"), *used("t4", "Bash", {"backgroundTaskId": "q"}, command="ssh b ./soak", description="soak"), over]
+    mine = used("t5", "Bash", {"backgroundTaskId": "r"}, command=LISTENER)
+    for source in ("compact", "resume"):
+        text = handover(tmp_path, "SessionStart", rows + mine, source=source)["hookSpecificOutput"]["additionalContext"]
+        assert "had open: Agent: trip repro; Bash: soak. Background" in text and "ttp2 say quad" in text
+    assert handover(tmp_path, "SessionStart", source="compact") is None and handover(tmp_path, "SessionStart", rows, listens="ls", source="compact") is None
+
+
+def test_a_chat_may_keep_work_it_registered_with_the_project(tmp_path):
+    """User 12-30, #184: only the chat's machine reaches the box; the project then knows the goal, the next step, the check and the time to report."""
+    said = lambda i, out, cmd="ttp2 item add -p quad 'trip repro' --chat quad": used(i, "Bash", out if isinstance(out, str) else {"stdout": out[0]}, command=cmd)  # noqa: E731
+    kept = lambda n, mins, i="k": said(i, [f"item #{n} kept by chat quad, report by {int(time.time()) + mins * 60} (08:00)\n"])  # noqa: E731
+
+    def call(rows, sub=None, tool="Agent", listens=LISTENER, **args):
+        got = handover(tmp_path, "PreToolUse", rows, listens=listens, tool_name=tool, tool_input=args, **({"agent_id": sub} if sub else {}))
+        return got and got["hookSpecificOutput"]["permissionDecisionReason"]
+    why = call([], description="trip repro #7", prompt="x")
+    assert "`ttp2 say quad " in why and '`ttp2 item add -p quad "<goal>" --chat quad --next' in why                 # both ways out
+    assert "item add" not in call([], listens="ttp2 listen quad --once", prompt="x")
+    assert not call(kept(7, 60), description="trip repro #7", prompt="x") and call(kept(7, 60), description="another #70", prompt="x")
+    assert not call(kept(7, 60), sub="a1", tool="Bash", command="ssh b20 ./repro.sh") and call([], sub="a1", tool="Bash", command="ssh b20 ./repro.sh")
+    for over in (["item #7 done\n"], ["item #7 give\n"], "Error: Exit code 1\nttp2: item #7 is closed"):
+        assert call(kept(7, 60) + said("o", over, "ttp2 item done 7"), description="trip repro #7", prompt="x")     # closed, or given away
+    task = {"id": "a1", "type": "subagent", "status": "running", "description": "trip repro #7", "agent_type": "general-purpose"}
+    end = lambda rows, **d: handover(tmp_path, "Stop", rows, **{"background_tasks": [task], "stop_hook_active": False} | d)  # noqa: E731
+    late = kept(7, 60) + kept(8, -1, "k2")
+    assert end(kept(7, 60)) is None and end(late, stop_hook_active=True) is None
+    for _ in range(2):                                                  # every turn until it is reported
+        got = end(late)
+        assert got["decision"] == "block" and "keeps item #8 and its time to report has passed" in got["reason"] and "Still running" not in got["reason"]
+    assert end(late + kept(8, 30, "k3")) is None
+    text = handover(tmp_path, "SessionStart", kept(7, 60), source="compact")["hookSpecificOutput"]["additionalContext"]
+    assert "had open: item #7, which it keeps, report due " in text
+
+
+def stalled_at(monkeypatch):
+    """A set clock: after(minutes) runs the daemon's check and gives (what the coordinator heard, what the user read, what the chat 'mac' heard)."""
+    clock = [store.now()]
+    monkeypatch.setattr(store, "now", lambda: clock[0])
+
+    def heard():
+        chat = [r for r in store.rows(store.pdir("p") / "chat.jsonl") if r["from"] == "ttp2"]
+        return ([e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "stalled"], [r["text"] for r in chat if not r.get("chat")], [r["text"] for r in chat if r.get("chat") == "mac"])
+
+    def after(mins):
+        clock[0] += mins * 60
+        was = heard()
+        daemon.stalled("p", {})
+        return tuple("".join(new[len(old):]) for old, new in zip(was, heard()))
+    return after
+
+
+def test_open_work_nobody_moves_wakes_the_coordinator_until_it_moves(home, monkeypatch):
+    new_project(home)
+    after, now = stalled_at(monkeypatch), store.now()
+    for who, status, more in (("done", "done", {}), ("runs", "running", {}), ("waits", "waiting", {"wait": {"note": "soak", "deadline": now + 9e6, "cmd": "x"}}), ("held", "blocked", {}),
+                              ("stops", "stopped", {"wait": {"note": "n", "deadline": now + 9e6}})):
+        store.write_json(store.agent_path("p", who), {"name": who, "role": "stream", "status": status, "inbox": [], "last_end": now, **more})
+        store.append(store.pdir("p") / "items.jsonl", {"ts": now, "op": "add", "text": f"work of {who}", "who": who})
+    store.append(store.pdir("p") / "items.jsonl", {"ts": now, "op": "add", "text": "no owner", "who": "coordinator"})
+    store.write_json(store.agent_path("p", "bare"), {"name": "bare", "role": "stream", "status": "blocked", "inbox": [], "last_end": now, "goal": "a goal and no item"})
+    for who, more in (("coordinator", {"wait": {"note": "another thing", "deadline": now + 9e6}}),                       # its own wait excuses none of its items
+                      ("lost", {"dangling": 2, "wait": {"note": "set by ttp2", "deadline": now + 9e6}}), ("day", {"not_before": now + 86400, "wait": {"note": "n", "deadline": now + 9e6}})):
+        store.write_json(store.agent_path("p", who), (store.read_json(store.agent_path("p", who)) or {"name": who, "role": "stream", "status": "waiting", "inbox": [], "last_end": now, "goal": "g"}) | more)
+    assert after(29) == ("", "", "")
+    got, user, _ = after(2)
+    assert "#lost, lost," in got and "#day, day," in got
+    for who in ("lost", "day"):
+        with store.agent("p", who) as a:
+            a["status"] = "stopped"
+    assert all(x in got for x in ("#1, done, nothing for", "#4, held,", "#5, stops,", "#6, coordinator,", "#bare, bare,", "a goal and no item", "ttp2 item give"))
+    assert "runs" not in got and "waits" not in got and not user
+    assert after(28) == ("", "", "")
+    got, user, _ = after(3)
+    assert "#1, done" in got and "#1, done" in user and "Its owner was woken 30 minutes ago" in user
+    assert not after(58)[0] and after(3)[0] and not after(118)[0]       # again after 1 h, 2 h ...
+    got, user, _ = after(3)
+    assert got and not user                                             # the user hears it once
+    assert run_cli("item", "give", "6", "--who", "nobody", who="coordinator").returncode == 1
+    assert run_cli("item", "give", "6", "--who", "waits", who="coordinator").returncode == 0 and report.items("p")[6]["who"] == "waits"
+    monkeypatch.setattr(cli, "WHO", "coordinator")                      # in this process: on the set clock
+    cli.main(["item", "report", "4", "waits for the vendor", "--within", "600", "-p", "p"])
+    run_cli("item", "drop", "5", "--evidence", "not needed", who="coordinator")
+    with store.agent("p", "bare") as a:
+        a["status"] = "stopped"
+    got = after(241)[0]
+    assert "#1, done" in got and got.count("- #") == 1
+    with store.agent("p", "done") as a:
+        a.update(last_end=store.now())                                  # it had a turn: the count starts again
+    assert not after(29)[0] and "#1, done" in after(2)[0]
+    assert "#4, held, should have reported by" in after(400)[0]         # the time it gave has passed
+
+
+def test_proof_work_whose_owner_is_killed_wakes_someone_at_30_minutes_and_reaches_the_user_at_60(home, monkeypatch):
+    """User 12-30, #182 and #184: this can't ever happen again. No model, no hook and no chat takes part: only the daemon's clock."""
+    new_project(home)
+    run_cli("stream", "new", "s", "goal\nSLEEP: 60", who="coordinator")                    # a stream, killed in the middle of its turn
+    run_cli("item", "add", "the soak", "--who", "s", who="coordinator")
+    spin(lambda: daemon.busy("p", "s"))
+    with store.agent("p", "s") as a:
+        a["fails"] = 5                                                                    # as were its five tries before: the harness holds it now
+    os.killpg(next(m["pid"] for m in daemon.machine_turns() if m["who"] == "s"), signal.SIGKILL)
+    spin(lambda: agent("s")["status"] == "blocked" and agent("coordinator")["turns"] and agent("coordinator")["status"] == "idle" and not daemon.machine_turns())
+    # a chat's job: the chat is gone right after it registered, so no listener, no hook and no Mac is left
+    got = run_cli("item", "add", "-p", "p", "trip repro on b20", "--chat", "mac", "--next", "start run 2", "--check", "ssh b20 tail run.log", "--within", "30", who="")
+    assert re.match(r"item #2 kept by chat mac, report by \d+ \(", got.stdout), got.stderr
+    after = stalled_at(monkeypatch)
+    assert after(28) == ("", "", "")
+    owner, user, chat = after(3)
+    assert "#1, s, nothing for" in owner and "#2" not in owner and not user
+    assert "for this chat, not for the user" in chat and "#2, chat mac, should have reported by" in chat and "Next: start run 2. Check: `ssh b20 tail run.log`" in chat
+    assert after(27) == ("", "", "")
+    owner, user, chat = after(4)
+    assert all("#1, s" in x and "#2, chat mac" in x for x in (owner, user)) and not chat
+    assert not after(600)[1]                                                              # the user is told once
+    monkeypatch.setattr(cli, "WHO", "")
+    cli.main(["item", "report", "2", "run 2 runs", "--within", "60", "-p", "p"])          # a report starts it anew
+    assert "#2" not in "".join(after(59)) and "#2, chat mac" in after(2)[2]
+    shown = lambda c: run_cli("listen", "p", "--chat", c, "--once", "--after", "0", "--timeout", "1", who="").stdout  # noqa: E731
+    assert "for this chat, not for the user" in shown("mac") and "for this chat" not in shown("other") and "This work has stopped" in shown("other")
+
+
+def test_a_chat_keeps_work_only_with_a_next_step_a_check_and_a_time_to_report(home):
+    new_project(home)
+    ok = ["--chat", "mac", "--next", "n", "--check", "c", "--within", "60"]
+    item = lambda *a, who="": run_cli("item", *a, "-p", "p", who=who)  # noqa: E731
+    for bad in (ok[:6], ok[:4] + ok[6:], ok[:2] + ok[4:], ok[:7] + ["121"], ok[:7] + ["0"]):
+        assert item("add", "x", *bad).returncode == 1, bad
+    assert item("add", "x", *ok).returncode == 0 and item("add", "not a chat's").stdout == "item #2 added\n"
+    assert item("report", "1", "s").returncode == 1 and item("report", "1", "s", "--within", "121").returncode == 1
+    assert "is user's" in item("report", "2", "s", "--within", "60").stderr
+    assert item("done", "1", "--evidence", "log").stdout == "item #1 done\n" and "item #1 is closed" in item("report", "1", "s", "--within", "60").stderr
+
+
+def test_a_wait_whose_check_reaches_nothing_or_never_changes_wakes_its_agent(home, monkeypatch):
+    new_project(home)
+    clock, out, judged = [store.now()], home / "out", []
+    monkeypatch.setattr(store, "now", lambda: clock[0])
+    monkeypatch.setattr(daemon, "job", lambda key, cmd, *_a, **_k: (int((home / "code").read_text()), out.read_text()))
+    monkeypatch.setattr(screen, "ask", lambda state, qs, hosted_qs=9: judged.append(set(qs)) or ({k: float(k == "blind" and "refused" in state) for k in qs}, {"judge": "jev", "usd": 0, "secs": 0, "errs": []}))
+
+    def wait(**w):
+        judged.clear()
+        store.write_json(store.agent_path("p", "s"), {"name": "s", "role": "stream", "status": "waiting", "inbox": [], "wait": {"note": "the soak", "cmd": "ssh b tail log", "every": 600, "next": 0, "deadline": clock[0] + 9e6} | w})
+
+    def after(mins, text, code):
+        out.write_text(text), (home / "code").write_text(str(code))
+        n = len(agent("s")["inbox"])
+        for _ in range(int(mins)):
+            clock[0] += 60
+            daemon.run_waits("p", {"root": str(home)})
+        return [m["text"] for m in agent("s")["inbox"][n:]]
+    for when, asked in ({}, {"blind"}), ({"when": "the soak ended"}, {"met", "broken", "gone", "blind"}):
+        wait(**when)
+        assert not after(24, "ssh: connect to host b port 22: Connection refused", 1) and judged == [asked]      # the same output is judged once
+        got = after(6, "ssh: connect to host b port 22: Connection refused", 1)
+        assert len(got) == 1 and got[0].startswith("Wait broken: the soak. Its check has reached nothing for 2") and "the wait stays set.\nCheck: ssh b tail log" in got[0]
+        assert agent("s")["wait"] and not after(20, "ssh: connect to host b port 22: Connection refused", 1)      # then at growing gaps
+        assert not after(1, "step 4", 1) and agent("s")["wait"]["was"] == "wait"                                  # it reaches it again
+    wait()
+    assert len(after(30, "", 255)) == 1                                 # ssh says nothing but fails: no judge needed
+    wait(when="the soak ended")
+    assert not after(239, "step 4", 0)
+    got = after(7, "step 4", 0)                                         # it looks every 5 minutes at the longest
+    assert len(got) == 1 and "Wait unchanged: the soak. Its check has printed the same for 4" in got[0]
+    monkeypatch.setattr(screen, "ask", lambda *_a, **_k: judged.append(1) or (None, {"errs": []}))
+    wait(when="the soak ended")
+    got = after(246, "step 5", 0)                                       # no judge answers: it is asked again each time, and the same output still counts
+    assert len(got) == 1 and "Wait unchanged" in got[0] and len(judged) > 40
+    wait()
+    assert after(1, "anything", 0)[0].startswith("Wait passed: the soak") and not agent("s")["wait"] and not judged
+
+
+def test_a_clock_is_refused_for_what_a_check_can_show(home, monkeypatch):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    monkeypatch.setattr(cli, "WHO", "s")
+    monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+    asked = []
+    monkeypatch.setattr(screen, "ask", lambda state, qs, hosted_qs=9: asked.append(state) or ({"job": 0.9} if "build" in state else {"job": 0.1}, {}))
+    with pytest.raises(SystemExit):
+        cli.main(["wait", "--minutes", "120", "--note", "the build should be over"])
+    assert not agent("s").get("wait")
+    for args in (["--minutes", "120", "--note", "the build: no command can show it"], ["--minutes", "20", "--note", "the build"], ["--minutes", "120", "--note", "the build", "--cmd", "true"]):
+        n = len(asked)
+        cli.main(["wait", *args])
+        assert agent("s")["wait"] and len(asked) == n
+    cli.main(["wait", "--minutes", "120", "--note", "the talk at noon"])
+    assert agent("s")["wait"]["note"] == "the talk at noon"
+    monkeypatch.setattr(screen, "ask", lambda *_a, **_k: (None, {}))              # no judge: it goes through
+    cli.main(["wait", "--minutes", "120", "--note", "the build"])
+
+
+def test_listen_tells_a_chat_over_ssh_once_that_its_machine_runs_another_version(home, monkeypatch):
+    new_project(home)
+    store.write_json(store.home() / "elsewhere.json", {"mac": {"day": budget.day_start(), "lib": "2.0.1", "ts": store.now(), "usd": 0}})
+
+    def hear():
+        store.chat("p", "coordinator", "say", "all is done")
+        return run_cli("listen", "p", "--chat", "c", "--once").stdout
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    assert "mac" not in hear()
+    monkeypatch.setenv("SSH_CONNECTION", "x")
+    got = hear()
+    assert "mac has 2.0.1, here is" in got and "bin/ttp2 install`" in got and "all is done" not in got      # said at once, before the chat waits for a message
+    got = hear()
+    assert "mac" not in got and got.count("all is done") == 2                                               # once, and no message is lost
 
 
 def test_bridge_translation_roundtrip():
@@ -2514,7 +2765,7 @@ def test_report_counts_deliveries(home):
     full = report.full("p", 1)
     assert "Delivered: 2 items" in full and "Cold starts (a session resumed more than an hour" in full
     assert "per item" not in full                                               # cost is no longer divided by deliveries
-    assert "2 delivered in 24 h" in report.header("p", store.project("p"))
+    assert "work list: 0 open" in report.header("p", store.project("p"))
     assert run_cli("item", "reopen", "1", "-p", "p", who="coordinator").returncode != 0       # reopen says why
     run_cli("item", "reopen", "1", "the fix broke the build", "--who", "user", "-p", "p", who="coordinator")
     run_cli("item", "reopen", iid, "the docs link is dead", "-p", "p", who="coordinator")
@@ -3117,8 +3368,6 @@ def test_an_ask_settled_elsewhere_is_closed_with_a_reason_and_is_a_yes_only_in_t
     assert not daemon.open_asks("p") and run_cli("asks", "p").stdout.strip() == ""
     got = run_cli("asks", "p", "--all").stdout
     assert "> Outcome: closed with no answer from the user: replaced by https://x/5" in got and "> Outcome: no answer came, the recommendation was taken." in got
-    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
-    assert "- Asks (p): 2 asked, 0 answered, 0 open; #2 closed with no answer from the user: replaced by https://x/5." in report.full("p")
     assert run_cli("ask", "Roll f201 now?", "--default", "yes", "--harm", who="s").returncode == 0
     assert run_cli("stream", "new", "user", "wait", "--engine", "claude", who="s").returncode != 0                         # no stream is called user
     while (got := daemon.job(("p", "s", "wait"), 'echo "$TTP2_PROJECT/$TTP2_WHO"', str(home))) is None:                    # nor does its check speak as one

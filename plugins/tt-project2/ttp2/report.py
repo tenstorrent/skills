@@ -14,11 +14,11 @@ def items(name: str) -> dict:
     out: dict = {}
     for r in store.rows(store.pdir(name) / "items.jsonl"):
         if r["op"] == "add":
-            out[r["id"]] = {"id": r["id"], "text": r["text"], "who": r.get("who", ""), "added": r["ts"], "done": None, "evidence": "", "dropped": None}
+            out[r["id"]] = {"id": r["id"], "text": r["text"], "who": r.get("who", ""), "added": r["ts"], "at": r["ts"], "due": r.get("due"), "done": None, "evidence": "", "dropped": None}
         elif r.get("item") in out:
-            ev = r.get("evidence", "")            # reopen: it was not done after all
-            out[r["item"]].update({"done": {"done": r["ts"], "evidence": ev, "by": r.get("who", "")}, "drop": {"dropped": r["ts"], "evidence": ev},
-                                   "reopen": {"done": None, "dropped": None, "evidence": f"reopened: {ev}"}}.get(r["op"], {}))
+            ev, by = r.get("evidence", ""), r.get("who", "")            # reopen: it was not done after all
+            out[r["item"]].update({"at": r["ts"], "due": r.get("due")} | {"report": {"evidence": ev}, "give": {"who": by}, "done": {"done": r["ts"], "evidence": ev, "by": by},
+                                   "drop": {"dropped": r["ts"], "evidence": ev}, "reopen": {"done": None, "dropped": None, "evidence": f"reopened: {ev}"}}.get(r["op"], {}))
     return out
 
 
@@ -50,11 +50,7 @@ def header(name: str, cfg: dict) -> str:
                 f"| watches {len(a['prs'])} PR(s)" if a.get("prs") else "", f"| {len(a['inbox'])} message(s) queued" if a.get("inbox") else ""]
         lines.append(" ".join(filter(None, bits)))
     lines += [ask_text(q) for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]
-    its = items(name)
-    open_items = [i for i in its.values() if not i["done"] and not i["dropped"]]
-    done_24 = [i for i in its.values() if i["done"] and i["done"] >= now - 86400]
-    lines.append(f"work list: {len(open_items)} open" + (f" (oldest {store.fmt_age(now - min(i['added'] for i in open_items))})" if open_items else "")
-                 + f", {len(done_24)} delivered in 24 h")
+    lines.append(f"work list: {sum(not i['done'] and not i['dropped'] for i in items(name).values())} open")
     return "\n".join(lines)
 
 
@@ -174,51 +170,30 @@ def full(name: str | None, days: float = 1) -> str:
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
     out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns and {len(noops)} no-ops. {budget.line(now)}.",
            *jobs(name, since), f"- Hosted instead of paid: {hosted(name, since)}."]
-    if by := compared([name] if name else store.local()):
+    if by := compared(names := [name] if name else store.local()):
         out.append(f"- Handed-over tasks with a check, by lot, all since it began: {by}.")
-    for n in (names := [name] if name else store.local()):     # first: a project held all day has no turns
-        if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
-            out.append(f"- Turns held for money ({n}, once per agent, rule and day): " + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")
     if not led:
         return "\n".join(out + ["- No turns in this window."])
 
     def by(key):
         agg: dict = {}
-        for r in led:
-            k = key(r)      # spend, turns, seconds, context tokens, model calls
-            agg[k] = [x + y for x, y in zip(agg.get(k, [0] * 5), (r.get("usd") or 0, 1, r.get("secs") or 0, (
-                r.get("cache_read") or 0) + (r.get("cache_write") or 0) + (r.get("in") or 0), r.get("calls") or 0))]
+        for k, new in ((key(r), (r.get("usd") or 0, 1, r.get("secs") or 0)) for r in led):          # spend, turns, seconds
+            agg[k] = [x + y for x, y in zip(agg.get(k, [0] * 3), new)]
         return sorted(agg.items(), key=lambda x: -x[1][0])
 
     def table(title, rows):
         out.append(f"- {title}: " + "; ".join(
             f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {store.usd(v[0] / v[1])} each, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns" for k, v in rows[:8]))
-    table("By agent", per := by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"]))
-    table("By kind", by(lambda r: r.get("kind", "?")))
-    model = lambda r: f"{r.get('engine')}:{(r.get('ran') or r.get('model') or 'default').removeprefix('claude-')}:{r.get('effort') or '-'}"  # noqa: E731
-    table("By model", by(model))
+    table("By agent", by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"]))
+    table("By model", by(lambda r: f"{r.get('engine')}:{(r.get('ran') or r.get('model') or 'default').removeprefix('claude-')}:{r.get('effort') or '-'}"))
     cold, failed = [r for r in led if r.get("cold")], [r for r in led if not r.get("ok") and not r.get("stopped")]
-    tok = {k: sum(r.get(k) or 0 for r in led) for k in ("in", "out", "cache_read", "cache_write")}
-    out.append(f"- Tokens: output {tok['out'] / 1e6:.2f}M, context re-read from cache {tok['cache_read'] / 1e6:.1f}M, context written to cache {tok['cache_write'] / 1e6:.2f}M, uncached input "
-               f"{tok['in'] / 1e6:.2f}M. A token costs most when it is first written to the cache; re-reads grow with context size times tool calls.")
     out.append(f"- Cold starts (a session resumed more than an hour after its last model call: its cache has run out, so the whole context is written again): {len(cold)} of {len(led)} turns, "
                f"{sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens written to cache in them. Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
-    if noops:
-        out.append(f"- Kept warm (after 55 idle minutes; in no other figure by agent, kind or model): {len(noops)} no-ops, {store.usd(sum(r['usd'] for r in noops))}, "
-                   f"{sum(r['cache_read'] <= r['cache_write'] for r in noops)} missed the cache.")
-    out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
-               + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
     its = [(n, it) for n in names for it in items(n).values()]
     delivered = [(n, it) for n, it in its if it["done"] and it["done"] >= since]
-    opened = [(n, it) for n, it in its if not it["done"] and not it["dropped"]]
     if delivered:
         out.append(f"- Delivered: {len(delivered)} items, median {statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h to deliver.")
         out += [f"  - {it['text'][:110]} ({it['who']}; {it['evidence'][:140]})" for _n, it in delivered[:25]]
-    else:
-        out.append("- Delivered: nothing in this window. If work was done, it was not recorded (ttp2 item done) or not finished.")
-    stale = [(n, it) for n, it in opened if now - it["added"] > 3 * 86400]
-    if opened:
-        out.append(f"- Open items: {len(opened)}, of which {len(stale)} older than 3 days" + (": " + "; ".join(f"{it['text'][:60]} ({store.fmt_age(now - it['added'])})" for _n, it in stale[:6]) if stale else "."))
     for n in names:
         js = [r for r in store.rows(store.pdir(n) / "screen.jsonl") if r["ts"] >= since]
         if sc := [r for r in js if r.get("use", "message") == "message"]:
@@ -229,11 +204,4 @@ def full(name: str | None, days: float = 1) -> str:
             if said := [r for r in store.rows(store.pdir(n) / f"{file}.jsonl") if r["ts"] >= since and r["from"] not in ("user", "chat", "ttp2")]:
                 out.append(f"- Agents' {what} ({n}): {len(said)}, {sum(bool(r.get('held')) for r in said)} held back. Was one of these wanted?")
                 out += [f"  - #{r['id']} {r['from']}: {' '.join(r['text'].split())[:200]}" for r in said if r.get("held")][-8:]
-        if wj := [r for r in js if r.get("use") == "wait"]:
-            said = collections.Counter(r["verdict"] for r in wj)
-            out.append(f"- Judge calls on waits ({n}): {len(wj)}: {said['met']} said it had happened, {said['broken']} that it broke, {said['wait']} not yet (no model turn), "
-                       f"{sum(bool(r.get('failed')) for r in wj)} got no answer, ${sum(r['usd'] for r in wj):.4f}.")
-        if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
-            out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, {sum(q['status'] == 'open' for q in asks)} open"
-                       + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")
     return "\n".join(x for x in out if x)

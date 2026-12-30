@@ -57,6 +57,12 @@ POST = {
              "earlier post that an edit of that post would serve", "let it out: it answers a person, asks a person for something, gives the final verdict, or keeps a person from doing "
              "the wrong thing")}
 
+BLIND = ("The text is the output of a status check that runs again and again. Did the check itself fail to reach the machine or service it asks, so that it says nothing about the job: a connection "
+         "refused or timed out, a changed host key, a login refused, a tunnel or network that is down?", "the check could not reach what it asks and shows no state of the job",
+         "it shows some state of the job, even a failed one, or only a part of it could not be reached")
+BY_CLOCK = ("An agent sets an alarm clock with this note. Is it really waiting for a job, run, build, copy, download, release or machine to finish or come back, so that a command could show at any moment "
+            "whether it has ended or died?", "it waits for something running to end, and only guesses the time", "it is an appointment at a clock time, a pause or limit to let pass, a person's answer, or a round of checks")
+
 
 def scrub(text: str) -> str:
     for v in (store.read_json(store.home() / "secrets.json", {}) or {}).values():
@@ -169,12 +175,12 @@ def pressing(name: str, text: str, to: str) -> bool:
 
 
 def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
-    """("met" | "broken" | "wait", why): has what `who` waits for happened, judged from its status check's output. Nothing printed, or
-    only "no such file", needs no judge. A process the output calls gone with no result shown is broken too: asked apart, "broke" misses it."""
+    """("met" | "broken" | "blind" | "wait", why): has what `who` waits for happened, judged from its status check's output (no `when`: only whether the check
+    reached anything). Nothing printed, or only "no such file", needs no judge. A process called gone with no result shown is broken too: "broke" misses it."""
     lines = [x for x in out.splitlines() if x.strip()]
     if not lines or all(MISSING.search(x) for x in lines):
         return "wait", "nothing to judge yet"
-    p, rec = ask(f"Waiting for: {when}\n\nCheck exit code: {code}\nCheck output:\n{out[-6000:]}", {
+    p, rec = ask(f"Waiting for: {when}\n\nCheck exit code: {code}\nCheck output:\n{out[-6000:]}", {"blind": BLIND} | ({} if not when else {
         "met": (f"The text is the output of a status check. Does it show that this has happened: {when}?",
                 "the output shows it has happened", "the output does not show it, or shows it is still under way"),
         "broken": ("Does the output show that the job or process itself broke: a crash, a traceback, a process that was killed or is gone without its result, an exit with an error, or a "
@@ -182,8 +188,9 @@ def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
                    "vanished", "it is still under way, has finished, has not started, its result is not written yet, or the check could not reach the machine"),
         "gone": ("Does the output say that the job's process has stopped running: it is gone, dead, missing, not found, or no longer in the queue? A job that has not started yet, or is "
                  "queued or pending, does not count.", "it says the process or job is no longer running",
-                 "it does not say that, or says it is running, queued, or not started yet")}, hosted_qs=1)
-    verdict = "wait" if p is None else "met" if p["met"] >= 0.5 else "broken" if p["broken"] >= 0.6 or p["gone"] >= 0.9 else "wait"
+                 "it does not say that, or says it is running, queued, or not started yet")}), hosted_qs=bool(when))
+    yes = lambda k, least: (p or {}).get(k, 0) >= least  # noqa: E731
+    verdict = "met" if yes("met", 0.5) else "broken" if yes("broken", 0.6) or yes("gone", 0.9) else "blind" if yes("blind", 0.55) else "wait"
     log(name, "wait", rec, to=who, verdict=verdict)
     return verdict, f"judge {rec['judge']}" if p else "no judge answered: " + ("; ".join(rec["errs"]) or "none on this machine")
 

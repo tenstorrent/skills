@@ -240,9 +240,15 @@ def cmd_listen(a):
     after = a.after if a.after is not None else int(store.read_json(cur_p, 0) or 0)
     if (age := store.now() - (store.read_json(store.home() / "daemon.json", {}) or {}).get("beat", 0)) > 300:
         print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(age)} ago (ttp2 status)", file=sys.stderr)
-    t0 = store.now()
+    t0, here = store.now(), (store.LIB / "VERSION").read_text().strip()
+    old = ", ".join(f"{h} has {f['lib']}" for h, f in budget.elsewhere(budget.day_start()).items() if f.get("lib", here) != here)
+    if old and os.environ.get("SSH_CONNECTION") and daemon.once(name, f"old:{a.chat}:{old}"):
+        print(f"[ttp2, for this chat, not for the user] {old}, here is {here}: its chat hooks miss what is new. If this chat runs there, update it now, then listen again: `d=$(mktemp -d) && "
+              "git clone -q --depth 1 -b tt-project2 https://github.com/tenstorrent/skills $d && $d/plugins/tt-project2/bin/ttp2 install`", flush=True)
+        if a.once:
+            return
     while True:
-        if new := [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] not in ("user", "chat") and r.get("held") is not True]:
+        if new := [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] not in ("user", "chat") and r.get("held") is not True and r.get("chat") in (None, a.chat)]:
             print(*map(fmt_chat, new), sep="\n", flush=True)
             store.write_json(cur_p, after := new[-1]["id"])
         if new and a.once or a.timeout and store.now() - t0 > a.timeout:
@@ -362,12 +368,14 @@ def cmd_wait(a):
     minutes = a.minutes if a.minutes else (240 if a.when else 60 if a.cmd else None)
     if not minutes or minutes > 24 * 60:
         die("give --minutes (at most 1440). With --cmd it is the time limit, default 60 (240 with --when)")
+    if not a.cmd and minutes > 30 and "no command" not in note and ((screen.ask(note, {"job": screen.BY_CLOCK}, 0)[0] or {}).get("job") or 0) >= 0.65:
+        die("this waits by the clock for something that runs: if it ends or dies early, nobody sees it. Give --cmd that prints its state and --when; if none can show it, write \"no command can show it\" in the note")
     with store.agent(name, WHO) as ag:
-        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": note,
+        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": (every := min(max(30, a.every), 300)), "next": 0, "deadline": store.now() + minutes * 60, "note": note,
                                               "job": store.job() if a.cmd or WHO != "coordinator" else []} | ({"when": a.when} if a.when else {})
     print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken " + (f"when the output of `{a.cmd}` shows that {a.when}, "
-          f"or that it broke (read by a judge every {max(30, a.every)} s when it changed), or after {minutes:g} min." if a.when else
-          f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min.")
+          f"or that it broke (read by a judge every {every} s when it changed), or after {minutes:g} min." if a.when else
+          f"when `{a.cmd}` exits 0 (checked every {every} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min.")
           + (f" It replaces your wait '{old['note']}': an agent has one, so put both ends in one check." if old and old["note"] != note else ""))
 
 
@@ -395,22 +403,29 @@ def cmd_pr(a):
 
 
 def cmd_item(a):
-    path = store.pdir(name := resolve(a.project)) / "items.jsonl"
-    if a.op == "add":
-        print(f"item #{store.append(path, {'ts': store.now(), 'op': 'add', 'text': text_arg(a.words), 'who': a.who or WHO or 'user', 'job': store.job()})['id']} added")
-    elif a.op in ("done", "drop", "reopen"):
-        iid = int(a.words[0]) if a.words and a.words[0].isdigit() else die("which item? give its number")
-        if not (it := report.items(name).get(iid)) or a.op == "reopen" and not (it["done"] or it["dropped"]):
-            die(f"no item #{iid}" + (" that is done or dropped" if it else ""))
-        if not (ev := a.evidence or a.op == "reopen" and " ".join(a.words[1:])):
-            die("--evidence: the link or commit that shows it (for drop: why); reopen <n> \"<why>\"")
-        store.append(path, {"ts": store.now(), "op": a.op, "item": iid, "evidence": ev, "who": a.op == "reopen" and a.who or WHO or "user", "job": store.job()})
-        print(f"item #{iid} {a.op}")
-    else:
-        for it in report.items(name).values():
+    path, most, its = store.pdir(name := resolve(a.project)) / "items.jsonl", 1440 if WHO else 120, report.items(name)
+    row = {"ts": store.now(), "op": a.op, "who": WHO or "user", "job": store.job()} | ({"due": store.now() + a.within * 60} if a.within else {})
+    if a.op == "ls":
+        for it in its.values():
             if a.all or (not it["done"] and not it["dropped"]):
                 print(f"#{it['id']} [{'done' if it['done'] else 'dropped' if it['dropped'] else 'open'}] {it['who']}, {store.fmt_age(store.now() - it['added'])}: {it['text']}"
                       + (f" -> {it['evidence']}" if it["evidence"] else ""))
+        return
+    if (a.op == "report" or a.chat and a.op == "add") and not (0 < (a.within or 0) <= most and (a.op == "report" or a.next and a.check)):
+        die(f"give --within <minutes to your next report, at most {most}>" + " and --next \"<step>\" --check \"<command that shows its state>\"" * (a.op == "add"))
+    if a.op == "add":
+        it = {"who": f"chat {a.chat}" if a.chat else a.who or row["who"]}
+        row |= it | {"text": text_arg(a.words) + (f" Next: {a.next}. Check: `{a.check}`" if a.chat else "")}
+    else:
+        it = its.get(int(a.words[0]) if a.words and a.words[0].isdigit() else die("which item? give its number")) or die(f"no item #{a.words[0]}")
+        if a.op in ("reopen", "report", "give") and bool(it["done"] or it["dropped"]) != (a.op == "reopen"):
+            die(f"item #{it['id']} is {'open' if a.op == 'reopen' else 'closed'}")
+        if a.op == "report" and not WHO and not it["who"].startswith("chat ") or a.op == "give" and a.who not in store.agents(name):
+            die(f"item #{it['id']} is {it['who']}'s. Give it to an agent of this project: ttp2 item give <n> --who <stream>")
+        row |= {"item": it["id"], "who": a.op in ("reopen", "give") and a.who or row["who"], "evidence": a.op == "give" or a.evidence or a.op in ("reopen", "report") and " ".join(a.words[1:])
+                or die("--evidence: the link or commit that shows it (for drop: why); reopen <n> \"<why>\"; report <n> \"<state, next step>\"")}
+    got = store.append(path, row)
+    print(f"item #{it.get('id') or got['id']} " + (f"kept by {it['who']}, report by {int(row['due'])} ({store.clock(row['due'])})" if a.within else "added" if a.op == "add" else a.op))     # hooks/handover.py reads it
 
 
 def cmd_status(a):
@@ -441,9 +456,6 @@ def cmd_route(a):
         spec, why = route.pick(k)
         print(f"{k}: {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why})")
     print("".join(f"reserved, never used by ttp2: {m} ({why})\n" for m, why in route.reserved(cfg).items()), end="")
-    for k, rows in ({} if a.klass else cfg["bench"]).items():
-        for r in rows:
-            print(f"  bench {k} {r['engine']}:{r['model']}:{r.get('effort') or '-'} on {r['set']}: {r['pass']}/{r['n']} {'valid' if r.get('valid') else 'NOT VALID'} ({r.get('why')})")
 
 
 def cmd_bench(a):
@@ -704,7 +716,8 @@ def main(argv: list[str] | None = None) -> None:
         ("--off!", {"help": "user: use none"}), "-p --project", ("--run", {"type": int, "help": argparse.SUPPRESS}))
     add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"", "name", "command")
     add("pr", cmd_pr, "watch a pull request for comments and check results", one_of("watch", "unwatch"), "url", "--who", "-p --project")
-    add("item", cmd_item, "the work list: add, done, drop, reopen, ls", one_of("add", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project")
+    add("item", cmd_item, "the work list: add, give, report, done, drop, reopen, ls. A chat keeps work only its machine reaches: add \"<goal>\" --chat --next --check --within",
+        one_of("add", "give", "report", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project", "--chat", "--next", "--check", ("--within", {"type": int}))
     add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator or the stream --to", one_of("add", "rm", "ls"),
         "name?", "--every", "--to", "-p --project", ("command", rest))
     add("status", cmd_status, "what runs, money, asks", "project?")
