@@ -150,6 +150,7 @@ def work(t: dict) -> dict:
 
 
 def show(t: dict, r: dict) -> str:
+    r["end"] in ("passed", "unchecked") or meter(t["project"], t["who"]).unlink(missing_ok=True)        # handed back: the count by hand starts as in a new turn
     head = f"Hosted task #{t['id']} {r['end']} ({r.get('model') or '-'}, {r['tries']} of 2 tries, {r['secs']} s). Check: {r.get('check', 'not run')}"
     tail = {"passed": "", "unchecked": "\nNo check ran: look at the evidence before you build on it."}.get(r["end"], "\nIt is yours now: do it yourself, from what it found.")
     return head + (f"\nNew in git status:\n{r['files']}" if r.get("files") else "") + f"\n---\n{r['text'][-3500:]}{tail}"
@@ -195,7 +196,7 @@ def stop(name: str, who: str) -> None:
 
 
 def start(name: str, who: str, task: str, check: str, cwd: str) -> str:
-    meter(name, who).unlink(missing_ok=True)
+    (m := meter(name, who)).exists() and m.write_bytes(b"d")
     row = store.append(store.pdir(name) / "do.jsonl", {"ts": store.now(), "ev": "start", "who": who, "text": task[:300], "check": check})
     argv, unit = store.scoped([sys.executable, str(store.lib() / "bin" / "ttp2"), "do", "-p", name, "--run", str(row["id"])], ("do", name, time.time_ns()), **store.LIMITS)
     t = {"id": row["id"], "ts": row["ts"], "project": name, "who": who, "task": task, "check": check, "cwd": cwd, "unit": unit}

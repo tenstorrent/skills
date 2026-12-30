@@ -3588,6 +3588,7 @@ def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home, monkeypat
     argv = {w: json.loads((store.home() / "fake-sessions" / agent(w)["session"]).read_text().splitlines()[0])["argv"] for w in ("s", "fleet")}
     assert "legwork.py" in " ".join(argv["s"]) and "legwork.py" not in " ".join(argv["fleet"])
     m = do.meter("p", "s")
+    assert m.read_bytes() == b""                                                              # there from the start, so a task handed over first counts too
     env = {"TTP2_METER": str(m)}
     count = lambda: [bool(legwork("Read", {}, **env)) for _ in range(12)]  # noqa: E731
     assert count() == [False] * 10 + [True, True]                                             # refused until a task is handed over
@@ -3600,7 +3601,8 @@ def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home, monkeypat
     assert legwork("Bash", {"command": "git push"}, **env) == "" == legwork("Read", {"file_path": "/a/B.PNG"}, **env) and m.stat().st_size == 12     # not a hosted agent's to do
     assert run_cli("do", "--by-hand", "a race, step by step", who="s").returncode == 0 and count() == [False] * 10 + [True, True]
     assert "once already" in legwork("Read", {}, **env) and "once already" in run_cli("do", "--by-hand", "again", who="s").stderr and legwork("Read", {}, **env)
-    assert run_cli("do", "x\nREPLY: ok", who="s").returncode == 0 and count() == [False] * 10 + [True, True]
+    assert run_cli("do", "x\nREPLY: ok", who="s").returncode == 0 and count() == [False] * 5 + [True] * 7          # fewer after a task: the handover is no toll for 10 more
+    assert "It is yours now" in run_cli("do", "x\nFAIL_TURN", who="s").stdout and count() == [False] * 10 + [True, True]     # but not for work that comes back
     assert "--by-hand" in legwork("Read", {}, **env) and run_cli("do", "--off").returncode == 0 and run_cli("do", "x", who="s").returncode == 1 and not m.exists()
     assert "by hand on purpose 1" in report.hosted("p", 0)
 

@@ -128,7 +128,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         env["TTP2_JOB"] = json.dumps(of | {"*": ids, "" if role == "stream" else who: ids[-1:]})
         if metered:
             (m := do.meter(name, who)).parent.mkdir(exist_ok=True)
-            m.unlink(missing_ok=True)
+            m.write_bytes(b"")
             env["TTP2_METER"] = str(m)
         taken, cursor = [m for m in messages if not m.get("event")], a.get("cursor", 0)
         a["inbox"] = [m for m in a["inbox"] if m not in taken]
