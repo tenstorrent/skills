@@ -2442,7 +2442,7 @@ def test_long_work_cannot_live_in_a_chat_that_serves_a_project(tmp_path):
                                                                                    'export PATH="$HOME/bin:$PATH"; ttp2 listen quad --once')]
     fine += [("Bash", False, {"command": c}) for c in ("ssh b20 ./repro.sh", "git commit -m 'nohup & setsid stay out of chats'", 'ttp2 say quad "it ran with nohup ./x & on b20"', "make && ls", "a & b & wait", "crontab -l",
                                                       "ttp2 say quad - <<'EOF'\nssh b20 nohup ./x &\nEOF", "gh pr view 5", "x > o 2>&1", "ssh b20 tail -5 nohup.out", "ssh b20 cat batch.log", "ssh b20 ls /data/batch", "ssh b20 make |& tee log",
-                                                      "git commit -m 'A & B' && ssh b20 git pull", "ssh -fN -L 8080:b20:80 login", "docker run --rm --device /dev/x img ./x")]
+                                                      "git commit -m 'A & B' && ssh b20 git pull", "ssh -fN -L 8080:b20:80 login", "ssh -fN -R 2208:b20:22 blx04", "docker run --rm --device /dev/x img ./x")]
     fine += [("Bash", True, {"command": c}) for c in ("ssh b20 tail -n 20 run.log", "git log", "pytest tests/test_x.py", "ssh b20 'ps aux | grep repro'")]
     for tool, sub, args in fine:
         assert not call(tool, sub, args=args), (tool, sub, args)
@@ -2481,6 +2481,7 @@ def test_a_chat_may_keep_work_it_registered_with_the_project(tmp_path):
         return got and got["hookSpecificOutput"]["permissionDecisionReason"]
     why = call([], description="trip repro #7", prompt="x")
     assert "`ttp2 say quad " in why and '`ttp2 item add -p quad "<goal>" --chat quad --next' in why                 # both ways out
+    assert why.index("ttp2 say quad") < why.index("this machine is then the jump host") < why.index("Only as a stopgap, until that route works")     # the project first (user, #185)
     assert "item add" not in call([], listens="ttp2 listen quad --once", prompt="x")
     assert not call(kept(7, 60), description="trip repro #7", prompt="x") and call(kept(7, 60), description="another #70", prompt="x")
     assert not call(kept(7, 60), sub="a1", tool="Bash", command="ssh b20 ./repro.sh") and call([], sub="a1", tool="Bash", command="ssh b20 ./repro.sh")

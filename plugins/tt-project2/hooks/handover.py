@@ -5,7 +5,7 @@ and both stood idle for nine hours. In a session that ran `ttp2 listen`:
 
   PreToolUse    refuses a workflow, a background command or subagent and a job started to outlive its command, and in a subagent any command that
                 does more than look at a machine. Look-ups, the listener and a subagent that ends with the turn go through, and so does work the chat
-                registered with the project (`ttp2 item add --chat`, for a machine only this one reaches) and names by its number: the daemon there
+                registered with the project (`ttp2 item add --chat`, a stopgap until the project has a route to the box) and names by its number: the daemon there
                 asks for its report in time, and tells the user when none comes.
   Stop          tells the session, once for each, what else still runs in the background, and holds it while a registered item is past its report time.
   SessionStart  (resume, compact) tells it what was open, from its transcript.
@@ -34,11 +34,12 @@ MACHINE = re.compile(AT + r"(?:[\w.-]*ssh|sbatch|srun|salloc|tt-smi)(?=\s)")
 BROKER = re.compile(r"mcp__.*tt_device_(job_run|exec|reset)")
 HOW = ("In a chat that serves a project, work on a machine and work that outlives the turn go to the project: the chat can be closed, compacted or offline, "
        "and then nobody sees that the work stopped. Hand it over now: `ttp2 say {project} \"[Mac chat note, not typed by the user] <goal, machine, what ran so "
-       "far, where the output is>\"`; the project gives it to a stream, which is woken when it ends or breaks. ")
-KEEP = ("Only if no machine but this one reaches the box, keep it and register it: `ttp2 item add -p {project} \"<goal>\" --chat {chat} --next \"<next step>\" --check \"<command that "
+       "far, where the output is>\"`; the project gives it to a stream, which is woken when it ends or breaks. "
+       "A box that only this machine reaches goes to the project too: this machine is then the jump host (a tunnel, `ssh -fN`, may stay open), and the message names the route. ")
+KEEP = ("Only as a stopgap, until that route works, keep the work here and register it: `ttp2 item add -p {project} \"<goal>\" --chat {chat} --next \"<next step>\" --check \"<command that "
         "shows its state>\" --within <minutes to your report, at most 120>`, then name its number (#N) in the description of the call. Report on it in time (`ttp2 item report -p {project} "
         "<n> \"<state, next step>\" --within <minutes>`) and close it (`ttp2 item done -p {project} <n> --evidence <link>`): else the project wakes you, then tells the user.")
-NAMELESS = "To keep work here that no other machine reaches, listen with `--chat <name>` first."
+NAMELESS = "To keep work here as a stopgap, until that route works, listen with `--chat <name>` first."
 ITEM = re.compile(r"\bitem #(\d+) (?:kept by chat \S+, report by (\d+)|done|drop|give|is (?!open))")        # what `ttp2 item` prints (cli.cmd_item); "is": others closed it or gave it away
 
 

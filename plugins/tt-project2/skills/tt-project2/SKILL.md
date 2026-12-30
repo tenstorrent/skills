@@ -47,9 +47,9 @@ A project on another machine takes the same commands: they run there over ssh.
   together.
 - Never wait in the foreground for a reply: the listener wakes you.
 - Work on a machine, and work that outlives your turn, goes to the project with `ttp2 say`, never to a
-  subagent, workflow or background command of this chat: nobody sees it stop. A hook refuses it. Only if
-  no other machine reaches the box, keep it and register it as the hook says (`ttp2 item add --chat`),
-  report on it in time and close it.
+  subagent, workflow or background command of this chat: nobody sees it stop. A hook refuses it. If only
+  this machine reaches the box, it is the jump host: open the tunnel (`ssh -fN`) and name the route. Just
+  until that works may you keep the work, registered as the hook says, and report on it in time.
 - A line marked "for this chat, not for the user" is yours to act on, not to show. When it holds an
   update command for this machine's ttp2, run it.
 - A project decides its own engineering choices. It asks the user only when a step could hurt people,

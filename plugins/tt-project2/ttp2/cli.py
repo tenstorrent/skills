@@ -716,7 +716,7 @@ def main(argv: list[str] | None = None) -> None:
         ("--off!", {"help": "user: use none"}), "-p --project", ("--run", {"type": int, "help": argparse.SUPPRESS}))
     add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"", "name", "command")
     add("pr", cmd_pr, "watch a pull request for comments and check results", one_of("watch", "unwatch"), "url", "--who", "-p --project")
-    add("item", cmd_item, "the work list: add, give, report, done, drop, reopen, ls. A chat keeps work only its machine reaches: add \"<goal>\" --chat --next --check --within",
+    add("item", cmd_item, "the work list: add, give, report, done, drop, reopen, ls. A chat keeps work until the project reaches the box: add \"<goal>\" --chat --next --check --within",
         one_of("add", "give", "report", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project", "--chat", "--next", "--check", ("--within", {"type": int}))
     add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator or the stream --to", one_of("add", "rm", "ls"),
         "name?", "--every", "--to", "-p --project", ("command", rest))
