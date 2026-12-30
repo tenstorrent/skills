@@ -172,9 +172,10 @@ configuration-scope and asset disclosures.
 
 ## Restricted bring-up
 
-Use `paths.forbidden_read_roots` to bring up a model that already has a port in the checkout, without
-reading that port. List repository-relative paths. Leave the list empty for ordinary runs. It applies
-to every staged bring-up through `multigoal`. `paths.write_root` can sit inside a forbidden path.
+Leave `paths.forbidden_read_roots` empty unless the user explicitly requests a read restriction
+or a binding rule requires one. Neither a request to start from scratch nor the presence of an
+existing port implies a restriction. List only the restricted repository-relative paths.
+The list applies to every stage in `multigoal`. `paths.write_root` can sit inside a forbidden path.
 Golden outputs still come from the pinned upstream runtime.
 
 The run uses the normal checkout. The runner adds the restriction to each goal. After each stage it

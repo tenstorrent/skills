@@ -42,6 +42,9 @@ directory name or from an existing TTNN implementation.
 11. Record every external asset and its license policy.
 12. Mark unknown commercial or redistribution terms explicitly.
 13. Write `MODEL_DIR/doc/model_contract.json` using schema two.
+    Leave `paths.forbidden_read_roots` empty unless the user explicitly requests a read
+    restriction or a binding rule requires one. A request to start from scratch alone
+    does not restrict reads.
 14. Validate it with `scripts/check_model_contract.py`.
 
 Read [the model contract](../model-bringup/references/model-contract.md) before writing the file.
