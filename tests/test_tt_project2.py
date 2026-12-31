@@ -2690,6 +2690,14 @@ def test_listen_tells_a_chat_over_ssh_once_that_its_machine_runs_another_version
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
     assert "mac" not in hear()
     monkeypatch.setenv("SSH_CONNECTION", "x")
+    curl = home / "fake" / "curl"
+    curl.parent.mkdir()
+    monkeypatch.setenv("PATH", f"{curl.parent}:{os.environ['PATH']}")
+    for there in ("exit 22", "echo 2.0.1"):                       # GitHub cannot be read, or its push still waits: the install would give the old one
+        curl.write_text(f"#!/bin/sh\n{there}\n")
+        curl.chmod(0o755)
+        assert "mac" not in hear()
+    curl.write_text(f"#!/bin/sh\ncat {LIB}/VERSION\n")
     got = hear()
     assert "mac has 2.0.1, here is" in got and "bin/ttp2 install`" in got and "all is done" not in got      # said at once, before the chat waits for a message
     got = hear()

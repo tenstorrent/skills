@@ -257,7 +257,9 @@ def cmd_listen(a):
         print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(age)} ago (ttp2 status)", file=sys.stderr)
     t0, here = store.now(), (store.LIB / "VERSION").read_text().strip()
     old = ", ".join(f"{h} has {f['lib']}" for h, f in budget.elsewhere(budget.day_start()).items() if f.get("lib", here) != here)
-    if old and os.environ.get("SSH_CONNECTION") and daemon.once(name, f"old:{a.chat}:{old}"):
+    # the command below installs what is on GitHub, which a push that waits for the Mac reaches later than this machine
+    hub = ["curl", "-sfm", "5", "https://raw.githubusercontent.com/tenstorrent/skills/tt-project2/plugins/tt-project2/VERSION"]
+    if old and os.environ.get("SSH_CONNECTION") and subprocess.run(hub, capture_output=True, text=True).stdout.strip() == here and daemon.once(name, f"old:{a.chat}:{old}"):
         print(f"[ttp2, for this chat, not for the user] {old}, here is {here}: its chat hooks miss what is new. If this chat runs there, update it now, then listen again: `d=$(mktemp -d) && "
               "git clone -q --depth 1 -b tt-project2 https://github.com/tenstorrent/skills $d && $d/plugins/tt-project2/bin/ttp2 install`", flush=True)
         if a.once:
