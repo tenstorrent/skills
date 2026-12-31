@@ -550,6 +550,7 @@ def noops():
 
 def test_an_idle_session_is_kept_warm_by_a_noop_that_is_no_turn(home):
     new_project(home)
+    store.append(store.pdir("p") / "items.jsonl", {"ts": store.now(), "op": "add", "text": "work", "who": "a"})
     (store.home() / "fake-model").write_text("claude-opus-5-6")
     (store.home() / "fake-usage").write_text(json.dumps(USED | {"cache_read_input_tokens": 300_000, "iterations": [USED, USED]}))
     run_cli("stream", "new", "a", "goal A\nREPLY: made it\nSTATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
@@ -591,6 +592,7 @@ def test_an_idle_session_is_kept_warm_by_a_noop_that_is_no_turn(home):
 
 def test_a_noop_is_not_sent_where_it_could_waste_money_or_meet_a_turn(home, monkeypatch):
     new_project(home)
+    store.append(store.pdir("p") / "items.jsonl", {"ts": store.now(), "op": "add", "text": "work", "who": "a"})
     run_cli("stream", "new", "a", "goal A\nREPLY: STATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
     spin(lambda: agent("a")["status"] == "done")
     cfg, good = store.project("p"), agent("a") | {"ctx": 90_000, "warms": 23, "warm": store.now() - 56 * 60}
@@ -610,8 +612,23 @@ def test_a_noop_is_not_sent_where_it_could_waste_money_or_meet_a_turn(home, monk
     assert len(ran) == 1
 
 
+def test_a_project_with_an_empty_list_is_not_kept_warm(home, monkeypatch):
+    new_project(home)
+    run_cli("stream", "new", "a", "goal A\nREPLY: STATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
+    spin(lambda: agent("a")["status"] == "done")
+    cfg, good = store.project("p"), agent("a") | {"ctx": 90_000, "warms": 23, "warm": store.now() - 56 * 60}
+    ran = []
+    monkeypatch.setattr(daemon, "job", lambda key, *a, **k: ran.append(key))
+    daemon.keep_warm("p", cfg, good)
+    assert ran == []                                                  # the work list is empty: no paid no-op
+    store.append(store.pdir("p") / "items.jsonl", {"ts": store.now(), "op": "add", "text": "work", "who": "a"})
+    daemon.keep_warm("p", cfg, good)
+    assert ran == [("p", "a", "warm")]                                # one open item: kept warm
+
+
 def test_a_turn_waits_for_a_running_noop_and_one_that_missed_the_cache_ends_the_row(home):
     new_project(home)
+    store.append(store.pdir("p") / "items.jsonl", {"ts": store.now(), "op": "add", "text": "work", "who": "a"})
     run_cli("stream", "new", "a", "goal A\nREPLY: STATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
     spin(lambda: agent("a")["status"] == "done")
     daemon.job(("p", "a", "warm"), "sleep 2", str(home))                     # a no-op that runs

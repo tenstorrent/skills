@@ -31,7 +31,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    and 240k, and 150k cost coordinators $7 a day more in rewritten context). Turns of one session come minutes
    apart, so a turn asks for the one-hour prompt cache: with the five-minute one almost every turn
    would write its whole context again. A write costs 40 times a read, so an idle Claude session of 30k
-   tokens or more gets a no-op 55 minutes after its last model call, at most 24 in a row (22 hours): the
+   tokens or more in a project with open items gets a no-op 55 minutes after its last model call, at most 24 in a row (22 hours): the
    turn's own command with one step, every tool refused and nothing saved, so it reads the context and
    the cache lasts another hour. It is no turn: it wakes nobody and changes no state. Measured
    12-22..24, 48.5 hours at four in a row: 138 cold starts

@@ -606,7 +606,7 @@ def keep_warm(name: str, cfg: dict, a: dict) -> None:
     if new := (key := (name, who, "warm")) not in _jobs:
         if (a["engine"] != "claude" or not a.get("started") or a["status"] not in ("idle", "waiting", "done") or a.get("warms", 0) >= 24
                 or a.get("ctx", 0) < 30_000 or not 20 < end - now <= 300 or (a.get("wait") or {}).get("deadline", end) < end - 20    # a turn is due
-                or (store.home() / LIMIT).exists() or not budget.allow(a.get("kind", "work"), project=name)[0]):
+                or (store.home() / LIMIT).exists() or not budget.allow(a.get("kind", "work"), project=name)[0] or not report.items(name, still=True)):
             return
     model_cfg = route.model_cfg("claude", a.get("model"), a["role"])
     argv = engine.argv_for(a, 1, model_cfg) + ["--max-turns", "1", "--no-session-persistence", "--settings", NO_TOOLS]
