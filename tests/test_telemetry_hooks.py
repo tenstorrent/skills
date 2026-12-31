@@ -38,7 +38,7 @@ def test_extension_loads_only_explicit_root_and_supports_relative_imports(tmp_pa
 ])
 def test_import_and_setup_failures_are_advisory(tmp_path, code, capsys):
     assert hooks.load_telemetry(plugin(tmp_path, code)) is None
-    assert "extension unavailable" in capsys.readouterr().err
+    assert "bringup continues" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("error", [RuntimeError, SystemExit])
@@ -52,7 +52,7 @@ def test_failed_callbacks_and_wrong_instruction_type_are_advisory(capsys, error)
     assert extension.safe_hook("instructions") is None
     assert extension.safe_hook("end_stage") is None
     extension.close()
-    assert capsys.readouterr().err.count("telemetry:") == 3
+    assert capsys.readouterr().err.count("bringup continues") == 3
 
 
 @pytest.mark.parametrize("escape", ["parent", "symlink"])

@@ -92,27 +92,14 @@ See the [Agentic Research guide](docs/agentic-research/getting-started.md#model-
 run a bring-up, and [startup and stage orchestration](plugins/tt-model-bringup/skills/model-bringup/SKILL.md)
 for detailed setup, dry-run, and resume instructions.
 
-For a new bring-up, the agent validates the plan with `--dry-run`, checks telemetry
-and runs the same multigoal workflow without `--dry-run`. Direct execution is reserved
-for a runner failure that the agent explains before continuing by hand.
-
-At each stage start and on resume, the agent reports telemetry status and offers one
-**Bring-up progress** link. A verified `<log-dir>/telemetry/progress.html` is primary.
-The local fallback at `<log-dir>/progress.html` shows the same stage overview with
-available measurements and the reason for missing telemetry. Live dispatch pauses
-with exit 9 when local collection cannot be verified. Restore the integration or obtain
-explicit approval for `--allow-without-telemetry`. Hand-run stages require the same
-approval. A dry run only previews the plan. Dashboard delivery is independent.
-
-The coordinator monitors the runner and relays worker questions and blockers to the user.
-A pending decision appears as `waiting_for_user` in the local report. The runner saves the
-question and choices in `attention.json` and exits with code 10. See
-[worker questions and blockers](plugins/tt-model-bringup/skills/model-bringup/SKILL.md#worker-questions-and-blockers)
-for how to deliver the answer on resume.
+At launch, each stage start and resume, the agent shares one **Bring-up progress**
+link and the telemetry status. If telemetry is off or unverified, the agent warns
+about the gap in token and cost accounting and continues automatically with a local
+HTML report. This report requires no server or extra plugin.
 
 For new Codex multigoal runs, model-bringup automatically installs and uses the telemetry
 plugin from `tenstorrent/ar-dashboard` when the execution host's existing credentials can
-read that repository. When access is unavailable, the agent explains the pause without prompting for login. Explicit opt-outs and disabled integrations are respected. The
+read that repository. Explicit opt-outs and disabled integrations are respected. The
 [setup instructions](plugins/tt-model-bringup/skills/model-bringup/references/telemetry-setup.md)
 connect the installed plugin through [generic lifecycle hooks](plugins/tt-model-bringup/telemetry-hooks.md);
 dashboard endpoints and upload code stay in the private plugin.
@@ -121,8 +108,6 @@ dashboard endpoints and upload code stay in the private plugin.
 
 If you prefer to install plugins yourself, use the commands below. GitHub authentication is
 required while the repository has restricted visibility.
-
-The local HTML report ships with `tt-model-bringup`. It requires no server or extra plugin.
 
 ### Codex
 

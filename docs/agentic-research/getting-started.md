@@ -78,17 +78,13 @@ Approach (1) should be fine, but in practice unexpected things can and do happen
 
 For simplicity I recommend starting with approach (1) for your first model bringup, but be aware that approach (2) exists and is how we usually run these things for larger numbers of models.
 
-In either setup the coordinator validates the stage plan with `--dry-run`, checks
-telemetry and starts the live multigoal run. The agent can run stages by hand only
-after the runner fails and the agent explains why automated recovery cannot continue.
-
 For Codex multigoal runs, agents automatically install and use the telemetry plugin from
 `tenstorrent/ar-dashboard` if the execution host already has access. This provides a local
-progress HTML report and dashboard delivery. When local collection cannot be verified,
-the runner pauses until telemetry is restored or you explicitly approve continuing with
-the local progress report alone. When resuming, reuse the recorded launcher and
-telemetry environment. The runner does not automatically
-restore the optional integration. See the
+progress HTML report and dashboard delivery. Without access, the agent warns about
+missing collection and continues with multigoal and the local progress report. You can
+explicitly opt out of telemetry. When resuming, reuse the recorded launcher and
+telemetry environment. The runner does not automatically restore the optional integration.
+See the
 [telemetry setup procedure](../../plugins/tt-model-bringup/skills/model-bringup/references/telemetry-setup.md).
 
 ### How model bringup works
@@ -102,10 +98,7 @@ It takes the current tt-metal checkout and uses that version to bring up the mod
 | 6–8 | Full model, optimized generation, and a datatype/fidelity sweep |
 | 9–11 | vLLM integration, optimized serving, and accuracy/performance benchmarks |
 
-The coordinator monitors the run and shares the built-in HTML report. When a worker
-needs a decision, the coordinator relays the question and choices. Follow the
-[resume instructions](../../plugins/tt-model-bringup/skills/model-bringup/SKILL.md#worker-questions-and-blockers)
-to send the answer back to the waiting stage.
+Code and tests are created under `models/autoports/<model>/` plus a lot of profiling dumps and other information. Follow the **Bring-up progress** link shared at each stage.
 
 It will install and patch vLLM and so on as necessary. Give it appropriately wide-ranging permissions.
 

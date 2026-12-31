@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import html
 import json
 import math
-import re
 from pathlib import Path
 import secrets
 import sys
@@ -53,13 +51,13 @@ def telemetry_revision(directory: Path) -> dict:
     return stamps
 
 
-def telemetry_report(directory: Path, previous: dict, dry_run: bool, *, stage=None, attempt=False) -> Path:
+def telemetry_report(directory: Path, previous: dict, dry_run: bool, *, stage=None) -> Path:
     """Verify local collection at the boundary before dispatching work."""
     current = telemetry_revision(directory)
     for name in ("run.json", "progress.html"):
         if name not in current:
             raise ValueError(f"telemetry/{name} is missing, empty or unreadable")
-        if (name == "run.json" or stage is None) and current[name] == previous.get(name):
+        if current[name] == previous.get(name):
             raise ValueError(f"telemetry/{name} was not updated")
     root = directory.resolve() / "telemetry"
     try:
@@ -79,43 +77,7 @@ def telemetry_report(directory: Path, previous: dict, dry_run: bool, *, stage=No
         row = next((r for r in rows if isinstance(r, dict) and r.get("index") == stage), {})
         if row.get("status") not in ("active", "running"):
             raise ValueError(f"telemetry did not activate stage {stage}")
-        if attempt:
-            attempts = row.get("attempts")
-            if not (isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict)
-                    and attempts[-1].get("status") in ("active", "running")):
-                raise ValueError(f"telemetry did not record the attempt for stage {stage}")
     return root / "progress.html"
-
-
-def attention_text(notice):
-    lines = [f"Stage {notice['stage']} · {notice['name']} · {notice['status']}"]
-    if notice.get("reason"):
-        lines.append(notice["reason"])
-    for question in notice["questions"]:
-        lines.append(question["title"])
-        lines.extend(f"• {option}" for option in question["options"])
-    return "\n".join(lines)
-
-
-def publish_attention(directory, notice):
-    """Notify the attached coordinator even when progress rendering is disabled."""
-    payload = json.dumps(notice, ensure_ascii=False)
-    print("BRINGUP_ATTENTION " + payload, file=sys.stderr, flush=True)
-    _replace(directory / "attention.json", payload + "\n")
-
-
-def annotate_snapshot(path, notice):
-    """Add local operator context only after the telemetry renderer has closed."""
-    if path.is_symlink():
-        raise ValueError("unexpected symlink for telemetry report")
-    page = path.read_text(encoding="utf-8")
-    opening = re.search(r"<body\b[^>]*>", page, re.I)
-    if opening:
-        message = html.escape(attention_text(notice))
-        banner = ('<aside role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere;'
-                  'padding:1em;background:#302617;color:#ffdc98;border-left:4px solid #e0ad54">'
-                  + message + '</aside>')
-        _replace(path, page[:opening.end()] + banner + page[opening.end():])
 
 
 def _now() -> str:
@@ -171,7 +133,6 @@ class Progress:
 
     def begin(self, index, status="running"):
         row = self.state["stages"][str(index)]
-        self.state.pop("attention", None)
         row.update(status=status, started=_now(), check="", metrics={})
         row.pop("ended", None)
         self.active = index
@@ -189,12 +150,6 @@ class Progress:
                 row["metrics"].update(data["stages"][str(index)]["metrics"])
         except (OSError, ValueError, KeyError, TypeError):
             pass
-
-    def attention(self, notice):
-        self.state["attention"] = attention_text(notice)
-        if notice["status"] == "waiting_for_user":
-            self.state["status"] = "waiting_for_user"
-        self.checking(notice["stage"], notice["status"])
 
     def checking(self, index, status):
         self._collect_metrics(index)
@@ -239,8 +194,6 @@ def main():
     parser.add_argument("--stage", required=True, type=int)
     parser.add_argument("--status",
                         choices=("running", "complete", "skipped", "blocked", "failed", "interrupted"))
-    parser.add_argument("--allow-without-telemetry", action="store_true",
-                        help="Confirm explicit user approval to start a hand-run stage without accounting.")
     parser.add_argument("--check", default="", help="Actual check outcome, if available")
     parser.add_argument("--metric", type=metric, action="append", default=[], metavar="LABEL=VALUE")
     args = parser.parse_args()
@@ -261,8 +214,6 @@ def main():
                 parser.error("start the stage before reporting measurements or checks")
             reason = ("Telemetry OFF. Hand-run stages bypass multigoal collection. "
                       "Automatic token and cost accounting is unavailable.")
-            if not args.allow_without_telemetry:
-                parser.error("PAUSED. " + reason + " Ask the user before using --allow-without-telemetry.")
             report.state["telemetry"] = reason
             print(reason, file=sys.stderr)
             report.begin(args.stage)

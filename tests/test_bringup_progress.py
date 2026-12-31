@@ -55,10 +55,9 @@ def test_preview_then_live_run_without_telemetry(launch, tmp_path, capsys, monke
     runner.AppServerClient.assert_not_called()
     goal.assert_not_called()
     preview = capsys.readouterr().err
-    assert "check telemetry" in preview and "without --dry-run" in preview
-    assert "runner failed and cannot resume" in preview
+    assert "No stages executed" in preview and "without --dry-run" in preview
 
-    assert launch("--allow-without-telemetry") == 0
+    assert launch() == 0
     assert goal.call_count == 2
     assert progress._read(tmp_path)["status"] == "complete"
     live = capsys.readouterr().err
@@ -69,19 +68,15 @@ def test_hand_run(launch, tmp_path):
     assert launch("--dry-run") == 0
     page = tmp_path / "progress.html"
     assert progress._read(tmp_path)["status"] == "dry-run"
-    with pytest.raises(subprocess.CalledProcessError) as error:
-        update(tmp_path, 1, "--status", "running")
-    assert "PAUSED" in error.value.stderr
-    assert progress._read(tmp_path)["status"] == "dry-run"
-    notice = update(tmp_path, 1, "--status", "running", "--allow-without-telemetry").stderr
+    notice = update(tmp_path, 1, "--status", "running").stderr
     assert str(page) in notice and "Telemetry OFF" in notice
     live = page.read_bytes()
     update(tmp_path, 1, "--status", "complete", "--check", "pass", "--metric", "PCC=0.999")
     assert page.read_bytes() == live
-    assert str(page) in update(tmp_path, 2, "--status", "running", "--allow-without-telemetry").stderr
+    assert str(page) in update(tmp_path, 2, "--status", "running").stderr
     update(tmp_path, 2, "--status", "blocked")
     assert progress._read(tmp_path)["status"] == "stopped"
-    update(tmp_path, 2, "--status", "running", "--allow-without-telemetry")
+    update(tmp_path, 2, "--status", "running")
     update(tmp_path, 2, "--status", "complete", "--metric", "bbox AP=0.35")
     assert progress._read(tmp_path)["status"] == "complete"
     assert '"bbox AP": 0.35' in page.read_text()
@@ -107,7 +102,7 @@ def test_checks_resume_and_stage_links(launch, tmp_path, capsys, monkeypatch):
         return "complete", str(index), None
 
     monkeypatch.setattr(runner, "execute_goal", goal)
-    assert launch("--allow-without-telemetry") == 6
+    assert launch() == 6
     data = progress._read(tmp_path)
     assert data["status"] == "stopped"
     assert data["stages"]["2"]["check"] == "critical-fail"
@@ -131,7 +126,7 @@ def test_checks_resume_and_stage_links(launch, tmp_path, capsys, monkeypatch):
 
     monkeypatch.setattr(runner, "execute_resumed_goal", resume)
     check.return_value = runner.CHECK_PASS
-    assert launch("--resume-stage", "2", "--allow-without-telemetry") == 0
+    assert launch("--resume-stage", "2") == 0
     assert f"Stage 2 progress: {page}" in capsys.readouterr().err
     assert progress._read(tmp_path)["status"] == "complete"
     assert progress._read(tmp_path)["stages"]["2"]["check"] == "pass"
@@ -140,7 +135,7 @@ def test_checks_resume_and_stage_links(launch, tmp_path, capsys, monkeypatch):
 def test_interruption(launch, tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "execute_goal", MagicMock(side_effect=KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
-        launch("--allow-without-telemetry")
+        launch()
     data = progress._read(tmp_path)
     assert data["status"] == data["stages"]["1"]["status"] == "interrupted"
     assert data["stages"]["2"]["status"] == "pending"
@@ -166,7 +161,7 @@ def test_report_failure_does_not_stop_goals(launch, monkeypatch, capsys):
     monkeypatch.setattr(progress, "_replace", MagicMock(side_effect=OSError("read only")))
     goal = MagicMock(return_value=("complete", "thread", None))
     monkeypatch.setattr(runner, "execute_goal", goal)
-    assert launch("--allow-without-telemetry") == 0
+    assert launch() == 0
     assert goal.call_count == 2
     assert "Progress report unavailable" in capsys.readouterr().err
 
@@ -226,110 +221,64 @@ def test_open_report_updates_in_place_and_stops(tmp_path):
         browser.close()
 
 
-@pytest.mark.parametrize("mode", ["dry-run", "running"])
-def test_verified_telemetry_is_the_only_report(launch, tmp_path, monkeypatch, capsys, mode):
-    directory = tmp_path / "telemetry"
-    page = directory / "progress.html"
-
-    def create(*args, **kwargs):
-        directory.mkdir()
-        (directory / "run.json").write_text(json.dumps({"run_id": "sample", "status": mode}))
-        page.write_text("<html>Report</html>")
-        extension = MagicMock()
-
-        def hook(method, *values):
-            if method == "begin_stage":
-                (directory / "run.json").write_text(json.dumps({
-                    "run_id": "sample", "status": mode, "stage": values[0],
-                }))
-
-        extension.safe_hook.side_effect = hook
-        return extension
-
-    def goal(client, args, *values, **kwargs):
-        items = []
-        runner.progress_input(args, items)
-        assert page.as_uri() in items[0]["text"]
-        assert "Telemetry ON locally" in items[0]["text"]
-        assert "--metric" not in items[0]["text"]
-        return "complete", "thread", None
-
-    monkeypatch.setattr(runner, "load_telemetry", create)
-    monkeypatch.setattr(runner, "execute_goal", goal)
-    assert (launch("--dry-run") if mode == "dry-run" else launch()) == 0
-    log = capsys.readouterr().err
-    assert ("preview only" if mode == "dry-run" else "Telemetry ON locally") in log
-    assert all(f"Stage {n} progress: {page}" in log for n in (1, 2))
-    assert not (tmp_path / "progress.html").exists()
-    assert not (tmp_path / "progress-data.js").exists()
-
-
-@pytest.mark.parametrize("mode", ["missing", "stale", "broken", "preview"])
-def test_telemetry_unavailable_or_unverified(launch, tmp_path, monkeypatch, capsys, mode):
+@pytest.mark.parametrize("mode", ["invalid plugin", "stale", "stale HTML", "invalid JSON", "dry-run"])
+def test_unavailable_telemetry_is_advisory(launch, tmp_path, monkeypatch, capsys, mode):
     directory = tmp_path / "telemetry"
     directory.mkdir()
     page = directory / "progress.html"
-    page.write_text("<html>Old report</html>")
+    page.write_text("Old report")
     state = directory / "run.json"
     state.write_text(json.dumps({"run_id": "older", "status": "running"}))
 
     def create(*args, **kwargs):
-        if mode == "missing":
-            return None
+        if mode == "stale HTML":
+            def hook(method, *values):
+                if method == "begin_stage":
+                    state.write_text(json.dumps({"run_id": "new", "status": "running", "stage": values[0]}))
+            return MagicMock(safe_hook=hook)
         if mode != "stale":
-            page.write_text("<html>Changed</html>")
-            state.write_text("{" if mode == "broken" else json.dumps({"run_id": "new", "status": "dry-run"}))
+            page.write_text("Updated report")
+            state.write_text("{" if mode == "invalid JSON" else json.dumps({"run_id": "new", "status": mode}))
         return MagicMock()
 
-    monkeypatch.setattr(runner, "load_telemetry", create)
-    monkeypatch.setattr(runner, "execute_goal", MagicMock(return_value=("complete", "thread", None)))
-    assert launch() == 9
-    runner.AppServerClient.assert_not_called()
-    runner.execute_goal.assert_not_called()
-    assert progress._read(tmp_path)["status"] == "paused"
+    if mode != "invalid plugin":
+        monkeypatch.setattr(runner, "load_telemetry", create)
+    goal = MagicMock(return_value=("complete", "thread", None))
+    monkeypatch.setattr(runner, "execute_goal", goal)
+    assert launch("--telemetry-plugin", str(tmp_path / "missing")) == 0
     log = capsys.readouterr().err
-    assert "PAUSED" in log and "--allow-without-telemetry" in log
-    assert ("Telemetry OFF" if mode == "missing" else "Telemetry report unverified") in log
+    assert goal.call_count == 2 and progress._read(tmp_path)["status"] == "complete"
     assert str(page) not in log and str(tmp_path / "progress.html") in log
-    assert "WARNING:" in progress._read(tmp_path)["telemetry"]
+    reason = "was not updated" if mode.startswith("stale") else mode
+    if mode == "invalid plugin":
+        reason = "could not load"
+    assert reason in log and "WARNING:" in progress._read(tmp_path)["telemetry"]
 
 
-def test_stalled_telemetry_downgrades_at_stage_start(launch, tmp_path, monkeypatch, capsys):
-    def create(*args, **kwargs):
-        directory = tmp_path / "telemetry"
-        directory.mkdir()
-        (directory / "run.json").write_text(json.dumps({"run_id": "sample", "status": "running"}))
-        (directory / "progress.html").write_text("<html>Startup</html>")
-        return MagicMock()  # No new run record at stage entry.
-
-    monkeypatch.setattr(runner, "load_telemetry", create)
-    monkeypatch.setattr(runner, "execute_goal", MagicMock(return_value=("complete", "thread", None)))
-    assert launch() == 9
-    runner.execute_goal.assert_not_called()
-    log = capsys.readouterr().err
-    assert "telemetry/run.json was not updated" in log
-    assert "Telemetry report unverified" in log
-    assert "PAUSED at stage 1" in log
-    assert progress._read(tmp_path)["status"] == "paused"
-
-
-@pytest.mark.parametrize("scenario", ["late", "recovered", "stalled"])
-def test_stage_entry_selects_one_report_and_resume_preserves_it(launch, tmp_path, monkeypatch, capsys, scenario):
+@pytest.mark.parametrize("scenario", ["preview", "live", "late", "recovered", "stalled", "heartbeat"])
+def test_report_selection_and_resume(launch, tmp_path, monkeypatch, capsys, scenario):
     local = tmp_path / "progress.html"
     directory = tmp_path / "telemetry"
     page = directory / "progress.html"
     record = directory / "run.json"
-    selected = {"late": [page, page], "recovered": [local, page], "stalled": [page, local]}[scenario]
+    preview = scenario == "preview"
+    selected = {"recovered": [local, page], "stalled": [page, local],
+                "heartbeat": [page, local]}.get(scenario, [page, page])
 
     def refresh(stage):
         if not page.exists():
             directory.mkdir()
             page.write_text("<html>Report</html>")
-        record.write_text(json.dumps({"run_id": "sample", "status": "running", "stage": stage}))
+        data = {"run_id": "sample", "status": "dry-run" if preview else "running", "stage": stage}
+        if scenario == "heartbeat":
+            data["stages"] = [{"index": 1, "status": "active"}]
+        record.write_text(json.dumps(data))
 
     def hook(method, *values):
-        if method == "begin_stage" and selected[values[0] - 1] == page:
-            refresh(values[0])
+        if method == "begin_stage":
+            stage = values[0]
+            if (scenario, stage) not in {("stalled", 2), ("recovered", 1)}:
+                refresh(stage)
 
     def create(*args, **kwargs):
         if scenario != "late":
@@ -350,305 +299,35 @@ def test_stage_entry_selects_one_report_and_resume_preserves_it(launch, tmp_path
     factory = MagicMock(side_effect=create)
     monkeypatch.setattr(runner, "load_telemetry", factory)
     monkeypatch.setattr(runner, "execute_goal", goal)
-    assert launch("--allow-without-telemetry") == 0
+    assert (launch("--dry-run") if preview else launch()) == 0
     log = capsys.readouterr().err
     for index, report in enumerate(selected, 1):
         assert log.count(f"Stage {index} progress:") == 1
         assert f"Stage {index} progress: {report}" in log
-    if selected[-1] == page:
-        assert progress._read(tmp_path)["status"] == "replaced"
-    else:
-        assert progress._read(tmp_path)["status"] == "complete"
-
+    if scenario in {"preview", "live"}:
+        assert not local.exists() and not (tmp_path / progress.DATA).exists()
+        assert ("preview only" if preview else "Telemetry ON locally") in log
+        return
+    assert progress._read(tmp_path)["status"] == ("replaced" if selected[-1] == page else "complete")
     saved = {p: p.read_bytes() for p in (local, tmp_path / progress.DATA, page, record)}
     assert launch("--dry-run", "--resume-stage", "2") == 0
     factory.assert_called_once()
     assert all(p.read_bytes() == data for p, data in saved.items())
-    preview = capsys.readouterr().err
-    assert "Resume preview only" in preview and "Telemetry ON" not in preview
-    assert "Stage 1 progress:" not in preview
-    assert preview.count("Stage 2 progress:") == 1
-    assert f"Stage 2 progress: {selected[-1]}" in preview
+    assert f"Stage 2 progress: {selected[-1]}" in capsys.readouterr().err
 
 
-def test_resume_preview_without_saved_report(launch, tmp_path, capsys):
-    assert launch("--dry-run") == 0
-    capsys.readouterr()
-    (tmp_path / "progress.html").unlink()
-    assert launch("--dry-run", "--resume-stage", "1") == 0
-    log = capsys.readouterr().err
-    assert "No saved progress report" in log
-    assert "Stage 1 progress:" not in log
-    assert not (tmp_path / "progress.html").exists()
-
-
-@pytest.mark.parametrize("folder", [".", "telemetry"])
+@pytest.mark.parametrize("folder", [None, ".", "telemetry"])
 def test_resume_preview_with_legacy_manifest(launch, tmp_path, capsys, folder):
     (tmp_path / "manifest.txt").write_text("stage_1_thread_id=previous\n")
-    page = tmp_path / folder / "progress.html"
-    page.parent.mkdir(exist_ok=True)
-    page.write_text("<html>Preserved</html>")
+    if folder:
+        page = tmp_path / folder / "progress.html"
+        page.parent.mkdir(exist_ok=True)
+        page.write_text("Preserved")
     assert launch("--dry-run", "--resume-stage", "1") == 0
     log = capsys.readouterr().err
     assert "Resume preview only" in log and "Telemetry ON" not in log
-    assert all(f"Stage {n} progress: {page}" in log for n in (1, 2))
-    assert page.read_text() == "<html>Preserved</html>"
-
-@pytest.mark.parametrize("configured", [True, False])
-def test_missing_collection_stops_before_app_server(launch, tmp_path, capsys, configured):
-    options = ["--telemetry-plugin", str(tmp_path / "missing")] if configured else []
-    assert launch(*options) == 9
-    runner.AppServerClient.assert_not_called()
-    warning = capsys.readouterr().err
-    reason = "Telemetry plugin could not load" if configured else "No plugin selected"
-    assert reason in warning and reason in (tmp_path / "progress.html").read_text()
-    assert "PAUSED" in warning
-    manifest = (tmp_path / "manifest.txt").read_text()
-    assert "allow_without_telemetry=False" in manifest
-    assert f"telemetry_reason={reason}" in manifest
-
-
-def test_lost_collection_before_second_stage(launch, tmp_path, monkeypatch, capsys):
-    directory = tmp_path / "telemetry"
-    directory.mkdir()
-
-    def refresh(index):
-        (directory / "run.json").write_text(json.dumps({
-            "run_id": "test", "status": "running", "stages": [{"index": index, "status": "active"}]
-        }))
-
-    def create(*args, **kwargs):
-        (directory / "progress.html").write_text("report")
-        refresh(0)
-        collector = MagicMock()
-        # A live heartbeat with a stale stage must not dispatch another goal.
-        collector.safe_hook.side_effect = lambda method, *args: refresh(1) if method == "begin_stage" else None
-        return collector
-
-    monkeypatch.setattr(runner, "load_telemetry", create)
-    goal = MagicMock(return_value=("complete", "thread", None))
-    monkeypatch.setattr(runner, "execute_goal", goal)
-    assert launch() == 9
-    assert goal.call_count == 1
-    assert "did not activate stage 2" in capsys.readouterr().err
-    assert progress._read(tmp_path)["status"] == "paused"
-    assert "stage_2_thread_id=" in (tmp_path / "manifest.txt").read_text()
-
-
-def test_attempt_requires_new_telemetry_record(launch, tmp_path, monkeypatch, capsys):
-    directory = tmp_path / "telemetry"
-    directory.mkdir()
-
-    def create(*args, **kwargs):
-        page = directory / "progress.html"
-        page.write_text("startup")
-        record = directory / "run.json"
-        record.write_text(json.dumps({"run_id": "sample", "status": "running"}))
-        def hook(method, *args):
-            if method == "begin_stage":
-                record.write_text(json.dumps({"run_id": "sample", "status": "running", "stage": args[0]}))
-        extension = MagicMock()
-        extension.safe_hook.side_effect = hook
-        return extension
-
-    monkeypatch.setattr(runner, "load_telemetry", create)
-    assert launch() == 9
-    assert "was not updated" in capsys.readouterr().err
-    assert "thread/start" not in str(runner.AppServerClient.mock_calls)
-
-
-class StageClient:
-    """Minimal app-server transcript with questions emitted inside the active turn."""
-
-    def __init__(self, messages):
-        self.messages = iter(messages)
-        self.turns = []
-        self.goals = []
-        self.thread = "main"
-        self.objective = ""
-
-    def request(self, method, params, log, on_event=None):
-        if method == "thread/start":
-            self.thread = f"thread-{len(self.turns)}"
-            return {"thread": {"id": self.thread}}
-        if method == "thread/resume":
-            self.thread = params["threadId"]
-            return {"thread": {"id": self.thread, "turns": []}}
-        if method == "thread/goal/set":
-            self.objective = params.get("objective", self.objective)
-            self.goals.append(params["status"])
-            return {"goal": {"objective": self.objective, "status": params["status"]}}
-        if method == "turn/start":
-            self.turns.append(params)
-            return {"turn": {"id": "turn", "status": "inProgress"}}
-        assert method in ("initialize", "skills/list")
-        return {}
-
-    def _send(self, *args):
-        pass
-
-    def read_event(self, log, on_event):
-        method, params = next(self.messages)
-        if method == "thread/goal/updated":
-            params["goal"]["objective"] = self.objective
-        event = {"method": method, "params": {"threadId": self.thread, **params}}
-        on_event(event)
-        return event
-
-
-def decision_events():
-    # Shape emitted by an async user question in an app-server worker thread.
-    question = {"title": "Which scope? <img src=x>", "options": ["Full dataset", "Pilot only"]}
-    item = {"type": "agentMessage", "phase": "final_answer", "delivery": "async",
-            "questions": [question], "text": "Which scope?"}
-    return [
-        ("item/completed", {"threadId": "other", "item": item}),
-        ("item/completed", {"item": {"type": "reasoning", "text": "private", "questions": [question]}}),
-        ("item/completed", {"item": item}),
-        ("item/completed", {"item": item}),
-        ("turn/completed", {"turn": {"status": "completed", "id": "turn"}}),
-    ]
-
-
-def finished(status):
-    return ("thread/goal/updated", {"goal": {"status": status}})
-
-
-def test_question_pauses_and_reply_reaches_only_the_waiting_thread(launch, tmp_path, capsys):
-    client = StageClient(decision_events())
-    runner.AppServerClient.return_value.__enter__.return_value = client
-    opts = ["--allow-without-telemetry"]
-    assert launch(*opts) == 10
-    assert client.goals == ["paused", "active", "paused"]
-    assert len(client.turns) == 1
-    notice = tmp_path / "attention.json"
-    payload = json.loads(notice.read_text())
-    assert payload["status"] == "waiting_for_user" and payload["stage"] == 1
-    assert payload["name"] == "03-functional-model"
-    assert payload["questions"] == [decision_events()[2][1]["item"]["questions"][0]]
-    events = [line for line in capsys.readouterr().err.splitlines() if line.startswith("BRINGUP_ATTENTION ")]
-    assert len(events) == 1 and json.loads(events[0].split(" ", 1)[1]) == payload
-    assert runner.read_manifest(tmp_path / "manifest.txt")["waiting_for_user_stage"] == "1"
-    assert "private" not in events[0]
-    state = progress._read(tmp_path)
-    assert state["status"] == state["stages"]["1"]["status"] == "waiting_for_user"
-    assert "Pilot only" in state["attention"]
-    page = tmp_path / "progress.html"
-    saved = page.read_bytes()
-    assert b"<img src=x>" not in saved and b"Full dataset" in saved
-    resume = [*opts, "--resume-stage", "1"]
-    assert launch(*resume, "--dry-run") == 0
-    assert launch(*resume) == 10
-    assert len(client.turns) == 1 and page.read_bytes() == saved
-    reply = tmp_path / "reply.txt"
-    reply.write_text("  ")
-    with pytest.raises(SystemExit, match="answer"):
-        launch(*resume, "--reply-file", str(reply))
-    reply.write_text("Pilot only, please.")
-    with pytest.raises(SystemExit, match="different stage"):
-        launch(*opts, "--resume-stage", "2", "--reply-file", str(reply))
-    client.messages = iter([finished("complete"), finished("complete")])
-    assert launch(*resume, "--reply-file", str(reply)) == 0
-    assert client.turns[1]["threadId"] == payload["thread_id"]
-    assert "Pilot only, please." in client.turns[1]["input"][0]["text"]
-    assert "Pilot only, please." not in str(client.turns[2])
-    assert not notice.exists() and "attention" not in progress._read(tmp_path)
-    assert not runner.read_manifest(tmp_path / "manifest.txt")["waiting_for_user_stage"]
-
-
-def test_blocker_alert_does_not_treat_plain_text_as_a_question(launch, tmp_path, capsys):
-    client = StageClient([
-        ("item/completed", {"item": {"type": "agentMessage", "phase": "final_answer",
-                                      "text": "Device unavailable. Check reservation?"}}),
-        finished("blocked"),
-    ])
-    runner.AppServerClient.return_value.__enter__.return_value = client
-    assert launch("--allow-without-telemetry") == 3
-    notice = json.loads((tmp_path / "attention.json").read_text())
-    assert notice["status"] == "blocked" and notice["questions"] == []
-    assert "Device unavailable" in notice["reason"]
-    assert "BRINGUP_ATTENTION " in capsys.readouterr().err
-    assert "Device unavailable" in progress._read(tmp_path)["attention"]
-
-
-def test_question_on_verified_telemetry_is_local_and_escaped(launch, tmp_path, monkeypatch):
-    directory = tmp_path / "telemetry"
-    page = directory / "progress.html"
-    client = StageClient([finished("complete"), *decision_events()])
-    runner.AppServerClient.return_value.__enter__.return_value = client
-    extension = MagicMock()
-    record = {"run_id": "r", "status": "running", "revision": 0}
-
-    def save(method, *args):
-        record["revision"] += 1
-        if method == "begin_stage":
-            record["stages"] = [{"index": args[0], "status": "active"}]
-        if method == "begin_attempt":
-            record["stages"][0]["attempts"] = [{"status": "active"}]
-        if method == "stage_result":
-            record["stages"][0]["status"] = args[0]
-        (directory / "run.json").write_text(json.dumps(record))
-        page.write_text("<html><body data-source='collector'>Original report</body></html>")
-
-    def create(*args, **kwargs):
-        directory.mkdir()
-        save("start")
-        extension.safe_hook.side_effect = save
-        extension.close.side_effect = lambda: save("close")
-        return extension
-
-    monkeypatch.setattr(runner, "load_telemetry", create)
-    assert launch() == 10
-    assert record["stages"][0]["index"] == 2
-    assert record["stages"][0]["status"] == "waiting_for_user"
-    assert "Which scope" not in (directory / "run.json").read_text()
-    html = page.read_text()
-    assert "Original report" in html and "Stage 2 · 05-task-eval" in html
-    assert "&lt;img src=x&gt;" in html and "<img src=x>" not in html
-    assert "Full dataset" in html and not (tmp_path / "progress.html").exists()
-
-
-def test_remediation_question_keeps_its_thread_and_rechecks_gate(launch, tmp_path, monkeypatch):
-    client = StageClient([finished("complete"), *decision_events()])
-    runner.AppServerClient.return_value.__enter__.return_value = client
-    (tmp_path / "03-functional-model.check.sh").touch()
-    check = MagicMock(side_effect=[runner.CHECK_ADVISORY, runner.CHECK_PASS])
-    monkeypatch.setattr(runner, "run_check_script", check)
-    assert launch("--allow-without-telemetry", "--check-retries", "1") == 10
-    notice = json.loads((tmp_path / "attention.json").read_text())
-    assert notice["thread_id"] == "thread-1" and len(client.turns) == 2
-    reply = tmp_path / "answer.txt"
-    reply.write_text("Run the full dataset.")
-    client.messages = iter([finished("complete"), finished("complete")])
-    assert launch("--allow-without-telemetry", "--resume-stage", "1", "--reply-file", str(reply)) == 0
-    assert client.turns[2]["threadId"] == "thread-1"
-    assert check.call_count == 2
-    assert progress._read(tmp_path)["stages"]["1"]["check"] == "pass"
-
-
-def test_second_question_after_resume_does_not_reuse_an_old_answer(launch, tmp_path):
-    client = StageClient(decision_events())
-    runner.AppServerClient.return_value.__enter__.return_value = client
-    assert launch("--allow-without-telemetry") == 10
-    reply = tmp_path / "reply"
-    reply.write_text("Run the full dataset.")
-    client.messages = iter([
-        ("item/completed", {"item": {"type": "agentMessage", "phase": "final_answer",
-                                      "text": "WAITING_FOR_USER: Run the extra controls?"}}),
-        ("turn/completed", {"turn": {"id": "turn", "status": "completed"}}),
-    ])
-    resume = ["--allow-without-telemetry", "--resume-stage", "1"]
-    assert launch(*resume, "--reply-file", str(reply)) == 10
-    assert launch(*resume) == 10
-    notice = json.loads((tmp_path / "attention.json").read_text())
-    assert notice["questions"] == [{"title": "Run the extra controls?", "options": []}]
-    assert len(client.turns) == 2
-
-
-def test_missing_notice_cannot_silently_resume_a_waiting_stage(launch, tmp_path):
-    client = StageClient(decision_events())
-    runner.AppServerClient.return_value.__enter__.return_value = client
-    assert launch("--allow-without-telemetry") == 10
-    (tmp_path / "attention.json").unlink()
-    assert launch("--resume-stage", "1", "--allow-without-telemetry") == 10
-    assert len(client.turns) == 1
+    if folder:
+        assert all(f"Stage {n} progress: {page}" in log for n in (1, 2))
+        assert page.read_text() == "Preserved"
+    else:
+        assert "No saved progress report" in log and "Stage 1 progress:" not in log

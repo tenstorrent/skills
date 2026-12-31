@@ -87,7 +87,7 @@ class RunnerTestCase(unittest.TestCase):
         stack.enter_context(mock.patch.object(MULTIGOAL, "verify_enabled_installations"))
 
     def run_main(self, *options: str) -> None:
-        argv = ["multigoal", str(self.prompt), "--repo", str(self.repo), "--codex-bin", "unused", "--allow-without-telemetry", *options]
+        argv = ["multigoal", str(self.prompt), "--repo", str(self.repo), "--codex-bin", "unused", *options]
         with mock.patch.object(sys, "argv", argv):
             self.assertEqual(MULTIGOAL.main(), 0)
 
@@ -192,7 +192,7 @@ class SourceRestartTests(RunnerTestCase):
             output_log.write_text(json.dumps(event) + "\n")
             return "complete", "thread", None
 
-        argv = ["multigoal", str(self.prompt), "--repo", str(self.repo), "--codex-bin", "unused", "--allow-without-telemetry"]
+        argv = ["multigoal", str(self.prompt), "--repo", str(self.repo), "--codex-bin", "unused"]
         argv += ["--bringup-contract", "contract.json", *options]
         with mock.patch.object(sys, "argv", argv), mock.patch.object(MULTIGOAL, "AppServerClient"), mock.patch.object(
             MULTIGOAL, "load_contract", return_value=contract

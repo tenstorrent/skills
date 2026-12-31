@@ -40,11 +40,7 @@ The entrypoint is loaded as a package so relative imports work, and exports
 
 A `safe(method, *args, **kwargs)` dispatcher may implement its own locking and error
 handling. The runner also catches `Exception` and `SystemExit` from loading, the
-factory and callbacks and reports errors on stderr. Live execution pauses with exit 9
-unless local telemetry is verified or the user approves `--allow-without-telemetry`.
-The runner checks fresh run.json and progress.html files at startup and a fresh
-running record on stage and attempt entry. When a stages array is present, its active
-stage and latest attempt must match. Dashboard delivery is independent. Callback dispatch
+factory and callbacks, prints a warning to stderr, and continues. Callback dispatch
 uses the runner's `safe_hook` wrapper.
 Invalid instruction return types are ignored. This is exception handling, not process
 isolation: a hanging callback can stall the runner, and a plugin can mutate shared
@@ -53,12 +49,6 @@ and must not recursively run model work.
 Dry runs invoke the factory for local previews only; the extension must inspect
 `args.dry_run` and avoid networking, helpers and hardware. Remaining callbacks do not
 run in dry-run mode. `close()` must tolerate unfinished or already-closed stages.
-
-A question pauses the goal. The attempt, stage and run can end with status
-`waiting_for_user` and an unrun gate. Ordinary blockers keep status `blocked` on the stage.
-The runner sends only statuses through these callbacks. After the extension closes, the
-runner adds an escaped notice to its local HTML snapshot. The runner does not put question
-text or options in dashboard payloads. Replies are part of the resumed local turn log.
 
 This API is optional and does not require an endpoint, credentials or a telemetry package
 in model-bringup. Evidence text is appended separately to the goal's input; the goal
