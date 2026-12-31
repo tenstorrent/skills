@@ -56,7 +56,8 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    or ttp2's own ledger when that is more. A raise ends by itself. Agents cannot change it, nor put a
    stream on Fable without the user's order (`--ordered`). Every change is written to chat.
 5. **Quality without stages.** A stream runs only the tests that cover its change, the wider suite
-   once before human review, and exactly one review just before the PR is reported ready. The PR stays draft: only the user takes it out of draft, asks for reviewers or merges (the gh shim refuses those from agents).
+   once before human review, and exactly one review just before the PR is reported ready. The PR stays draft: only the user
+   takes it out of draft, asks for reviewers or merges (the gh shim refuses those from agents). Nobody calls a PR ready before it is: see Ready PRs.
 6. **Measured routing.** A stream runs on the default of its class: hard work (research, optimize,
    planning, hard code) on Opus (user, 12-22), mechanical work on Sonnet. No stream runs on a hosted
    model; those take plain work (`ttp2 do`, the first look at a wake): the fastest one that fails at
@@ -92,7 +93,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 4,040 lines (4,015 when `tt.lot` comes out) and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is at most 4,165 lines (4,140 when `tt.lot` comes out) and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts
@@ -105,7 +106,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Judge | `ttp2/screen.py` | Decisions that need reading but no work, taken by Jev (a typed-decision model: a probability for a yes/no question, about 0.1 s and $0.00002) instead of a model turn; the fastest free hosted model with room stands in (by its measured answer time), and with no judge the safe side is taken. It decides whether a note or a tell to a waiting stream wakes its receiver, and whether what an agent waits for has happened or broken, read from its check's output (`ttp2 wait --cmd --when`), and which earlier ask a message to the user speaks of. It only records whether a coordinator turn did anything. The user's messages always wake. See The judge |
 | Report | `ttp2/report.py` | The status block on top of each coordinator turn, and the daily numbers |
 | Routing | `ttp2/route.py` | A stream's model from its class; the hosted model for plain work from benchmark rows that pass the validity rules |
-| PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
+| PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge. Says what a PR lacks to be called ready, and which PRs a text calls that. See Ready PRs |
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
 | Discovery | `ttp2/discover.py` | Once a day: which hosted models are gone, which are new, how big they are, the test of a new big one and the start of its benchmark |
 | Legwork | `ttp2/do.py`, `hooks/legwork.py`, `prompts/do.md` | `ttp2 do "<task>" --check "<command>"`: a hosted model with a shell does one scoped task in the stream's folder, without chips, BMC or sudo. The harness runs the check: failed, it gets one more try, then the stream does it itself. A hook counts the calls by hand of an Opus stream that a hosted agent could have made and refuses all past the 10th, with this command in the answer. A task handed over opens 5 more, one that comes back undone 10: with 10, streams worked by hand up to the limit again and again (12-30: the turns past 10 calls were $113 of the $186 on this side). `ttp2 do --by-hand` opens 10, once between two tasks; for the hosted agent it refuses what cannot be undone. `ttp2 do --off` ends both for a project. For a comparison, each `[model, effort]` in `tt.lot` of models.json (none by default: it costs money) gets one in ten of the tasks with a check, by lot, until it has 40: benchmark spend, a line in `ttp2 report`. Rows in `do.jsonl`; `ttp2 report` shows them beside the paid dollars |
@@ -170,6 +171,27 @@ When Claude's account limit is reached or its sign-in has ended, no failure is c
 turns on the machine wait, hosted work (`ttp2 do`, first readers) goes on, and every chat is told once, with the command only the
 user can run (`claude auth login`). One Claude turn tries every 15 minutes, or at once when the
 sign-in file changes; when it works, all go on and the chats are told.
+
+## Ready PRs
+A PR takes a person's time only when nothing of ours is open on it (user, 12-31). `ttp2 pr check <url>` reads it from GitHub and says pass, or
+each item that is missing with its link. No model is asked, and nothing is posted.
+
+- **Read from GitHub:** a conflict; a commit of main missing for over 24 hours (or any, where the repository wants PRs up to date); a check of
+  the present head that failed, has not finished or was skipped; an open thread; a comment of a person or a bot without an answer; a description of
+  over 2,500 characters without its links. A skipped check passes when the PR names it or its workflow (in the description or a comment of ours). A
+  failed one passes when the PR names it and it failed on one of the last 15 commits of main too. A comment is answered by a later one of ours that
+  names its writer or links it; a hidden comment and a short word with an approval need none.
+- **Recorded by the owner**, as GitHub cannot tell: `ttp2 pr tested <url> --commit --box --log` and `ttp2 pr reviewed <url> --commit --note`, only for
+  the present head. The box test holds for the PR's files as they are at that head; the review for the lines the PR changes and the words of its
+  description. So a new change ends both, an edited description ends the review, and a merge of main alone ends neither, except the box test when
+  main changed a file that the PR touches: then the box has not seen the two together. A PR that needs no box says so: `--box none --log "<why>"`.
+- **For the merge** there are two more: the repository's review decision, and an approval older than the last change (merges of main do not count). Only a
+  reviewer can clear them, so they do not stop "ready for review".
+- **`ttp2 say` and `ttp2 ask`** refuse a text that calls a PR ready while its check fails, and print what is missing. Which words do is a pattern
+  (`prwatch.called`), tried on all 225 messages of the projects that said "ready" near a PR: "not ready yet", "ready once CI passes", a question and a
+  quote are no such call. When GitHub cannot be read, the answer is "unknown" and the text is not sent.
+- **From then on** the PR watcher goes through the same list every 5 minutes until the PR is merged or closed, also out of draft, and wakes the stream once for each item
+  that starts to fail. Commits on main wake nobody before one is missing for 72 hours: each update runs CI again, on machines that all share.
 
 ## The judge
 

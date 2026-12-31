@@ -559,14 +559,13 @@ def run_prs(name: str, cfg: dict) -> None:
         for url, snap in (a.get("prs") or {}).items():
             if store.now() < snap.get("next", 0):
                 continue
-            got = job((name, who, url), prwatch.command(url), cfg["root"], 240)
+            got = job((name, who, url), f"{shlex.quote(str(store.lib() / 'bin' / 'ttp2'))} pr read {shlex.quote(url)}", cfg["root"], 400)
             if got is None:
                 continue
-            new_snap, news = prwatch.diff(url, snap, got[0], got[1])
-            new_snap |= {"next": store.now() + setting(cfg, "pr_poll_s"), "items": snap.get("items")}
-            with store.agent(name, who) as b:
-                if (b.get("prs") or {}).pop(url, None) is not None and not new_snap.get("closed"):
-                    b["prs"][url] = new_snap
+            new, news = prwatch.diff(url, snap, got[1], store.agents(name))
+            with store.agent(name, who) as b:                   # a record or "ready" may have come in while it ran: they stay
+                if (old := (b.get("prs") or {}).pop(url, None)) is not None and not new.get("closed"):
+                    b["prs"][url] = old | new | {"next": store.now() + setting(cfg, "pr_poll_s")} | ({} if old.get("ready") == snap.get("ready") else {"lacks": old.get("lacks", [])})
             if news:
                 deliver(name, who, news, sender="github", items=snap.get("items"))
 

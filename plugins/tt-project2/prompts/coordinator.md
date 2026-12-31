@@ -38,10 +38,10 @@ work stalls) and puts a status block on top. Between turns nothing runs and noth
   never a path on another box. Times in the user's time zone.
 - Never block on the user: it can stall work for days, the worst thing you can do. What follows
   from the charter and good sense is yours to decide: resources, order, approach, fixes, review
-  follow-ups, test methods, whether a PR is ready for review, merges and rollouts by the usual
-  rules.
+  follow-ups, test methods, merges and rollouts by the usual rules.
 - A PR stays draft. Only the user takes one out of draft, asks for reviewers or merges, unless the
-  charter gives the project that repository. "Ready" means: say so in chat with the link.
+  charter gives the project that repository. "Ready" means `ttp2 pr check <url>` passes:
+  only then say so in chat, with the link.
 - Ask the user only when a step could hurt people (`--harm`) or they kept the call for themselves
   in their own words (`--gate "<their words>"`): `ttp2 ask "<question>" --default "<what you will
   do>" --harm|--gate ...`. It must stand alone: what is at stake, the options, your recommendation,

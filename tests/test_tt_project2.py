@@ -1972,34 +1972,164 @@ def test_tt_clouds_list_is_read_daily_and_only_big_new_models_are_tested_in_step
     assert route.plain()["model"] == "x/old" and bridge.usable("x/old")          # listed again: back as it was
 
 
+PULL = "https://github.com/o/r/pull/7"
+
+
+def pull(**more):
+    """A PR as `prwatch.read` gives it, with nothing in its way but the two records."""
+    return {"url": PULL, "title": "T", "state": "OPEN", "body": "Fixes x.", "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "reviewDecision": "", "headRefOid": "a" * 40,
+            "baseRefName": "main", "commits": [{"committedDate": "2026-12-30T10:00:00Z", "messageHeadline": "Fix x"}], "said": [], "behind": [0, None], "on_main": [],
+            "files": [["a.py", "modified", "s1", "@@ -1 +1 @@\n old\n-x\n+y"]], "checks": [check("ci", "SUCCESS")], **more}
+
+
+def check(name, end, named=False, flow=""):
+    return {"name": name, "flow": flow, "end": end, "url": f"https://ci/{name}", "named": named}
+
+
+def word(cid, user, body, where="", **more):
+    return {"id": cid, "user": user, "body": body, "url": f"https://u/{cid}", "where": where, "at": "2026-12-30T12:00:00Z", "ours": body.endswith("[Authored by AI]"), "open": False, **more}
+
+
+def recorded(pr):
+    return {"s": {"prs": {PULL: {k: {"mark": v} for k, v in prwatch.marks(pr).items()}}}}
+
+
 def test_pr_watch_reports_only_changes():
-    url = "https://github.com/o/r/pull/7"
-    def out(comments, checks, state="OPEN", inline=()):
-        return json.dumps({"title": "T", "state": state, "comments": comments, "reviews": [], "statusCheckRollup": checks,
-                           "reviewDecision": "", "mergeable": "MERGEABLE"}) + f"\n{prwatch.SEP}\n" + json.dumps(list(inline))
-    c1 = {"id": "1", "author": {"login": "bot"}, "body": "old", "url": "u1"}
-    snap, news = prwatch.diff(url, {}, 0, out([c1], [{"name": "ci", "status": "IN_PROGRESS"}]))
-    assert "1 earlier comment" in news
-    snap, news = prwatch.diff(url, snap, 0, out([c1], [{"name": "ci", "status": "IN_PROGRESS"}]))
-    assert news == ""                                               # nothing new: no message, no model turn
-    c2 = {"id": "2", "author": {"login": "alice"}, "body": "please rename x", "url": "u2"}
-    mine = {"id": "3", "author": {"login": "me"}, "body": "renamed.\n\n[Authored by AI]", "url": "u3"}
-    snap, news = prwatch.diff(url, snap, 0, out([c1, c2, mine], [{"name": "ci", "conclusion": "FAILURE"}],
-                                                inline=[{"id": 9, "user": "bob", "body": "nit", "path": "a.py", "line": 3, "url": "u9"}]))
-    assert "@alice: please rename x" in news and "@bob on a.py:3" in news and "checks failing (1): ci" in news
-    assert "renamed" not in news                                    # our own posts are skipped
-    snap, news = prwatch.diff(url, snap, 0, out([c1, c2, mine], [{"name": "ci", "conclusion": "SUCCESS"}], state="MERGED"))
-    assert "all 1 green" in news and "state: MERGED" in news and snap["closed"]
-    snap, news = prwatch.diff(url, snap, 1, "HTTP 502")
-    assert news == "" and snap["errors"] == 1
+    snap = {}
+    def look(pr=None, code=0, out=""):
+        new, news = prwatch.diff(PULL, snap, json.dumps(pr) if pr else out, {})
+        snap.update(new)
+        return news
+    old = word("c1", "bot", "old")
+    assert look(pull(said=[old], checks=[check("ci", "PENDING")])) == "" == look(pull(said=[old], checks=[check("ci", "PENDING")]))        # nothing new: no message, no model turn
+    said = [old, word("c2", "alice", "please rename x"), word("c3", "me", "renamed.\n\n[Authored by AI]"), word("i9", "bob", "nit", " on a.py:3")]
+    news = look(pull(said=said, checks=[check("ci", "FAILURE")]))
+    assert "@alice: please rename x" in news and "@bob on a.py:3" in news and "[ci](https://ci/ci)" in news
+    assert "renamed" not in news and "description" not in news and "box test" not in news           # our own posts are skipped; the list is for one called ready
+    assert "all 1 good" in look(pull(said=said)) and look(pull(said=said, checks=[check("ci", "PENDING")])) == "" == look(pull(said=said))
+    assert "state: MERGED" in look(pull(said=said, state="MERGED")) and snap["closed"]
+    assert look(code=1, out="HTTP 502") == "" and snap["errors"] == 1
     for _ in range(20):                                             # the workstation is away (12-26: 85 turns woken for one outage)
-        snap, news = prwatch.diff(url, snap, 75, "ttp2: no GitHub relay answered in 180 s (this machine has no gh login)")
-        assert news == "" and snap["errors"] == 1
-    told = []
-    for _ in range(20):                                             # a dead link is told once, not every sixth time
-        snap, news = prwatch.diff(url, snap, 1, "HTTP 404")
-        told += [news] * bool(news)
+        assert look(code=75, out="ttp2: no GitHub relay answered in 180 s (this machine has no gh login)") == "" and snap["errors"] == 1
+    told = list(filter(None, (look(code=1, out="HTTP 404") for _ in range(20))))                    # a dead link is told once, not every sixth time
     assert len(told) == 1 and "could not be read 6 times" in told[0]
+
+
+def test_what_keeps_a_pr_from_being_called_ready():
+    hours = lambda n: store.datetime.datetime.fromtimestamp(time.time() - n * 3600, store.datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    lacks = lambda late=prwatch.BEHIND_H, **more: prwatch.lacks(pull(**more), recorded(pull(**more)), late)  # noqa: E731
+    assert lacks() == {} and set(prwatch.lacks(pull(), {})) == {"test", "review"}
+    assert lacks(behind=[9, hours(20)]) == {} and set(lacks(behind=[9, hours(30)])) == {"behind"} == set(lacks(behind=[1, hours(1)], mergeStateStatus="BEHIND"))
+    assert lacks(72, behind=[90, hours(60)], mergeStateStatus="BEHIND") == {} and set(lacks(72, behind=[90, hours(80)])) == {"behind"}        # no turn and no CI run for each commit of main
+    assert set(lacks(mergeable="CONFLICTING")) == {"conflict"} and set(lacks(mergeable="UNKNOWN")) == {"wait merge"} and set(lacks(checks=[])) == {"wait checks"}
+    bad = lacks(checks=[check("a", "FAILURE"), check("b", "SKIPPED", flow="Gate"), check("c", "PENDING"), check("d", "SKIPPED", named=True), check("e", "FAILURE", named=True)])
+    assert set(bad) == {"red a", "red e", "skipped Gate", "wait checks"} and "https://ci/a" in bad["red a"] and "https://ci/b" in bad["skipped Gate"]
+    assert lacks(checks=[check("e", "FAILURE", named=True)], on_main=["e"]) == {}
+    assert "2600 characters" in lacks(body="x" * 2600)["length"] and lacks(body=f"<!-- {'y' * 3000} --> [t](https://x/{'z' * 3000}) ok\n🤖 Generated with [Claude Code](https://claude.com)") == {}
+    assert "open thread to bob on a.py:3: https://u/i9" in lacks(said=[word("i9", "bob", "nit", " on a.py:3", open=True)])["i9"]
+    old, new = (word("r1", "ann", "", state="APPROVED", at=f"2026-12-{d}T00:00:00Z") for d in (29, 31))
+    assert set(lacks(said=[old])) == {"merge r1"} and lacks(said=[new]) == {} == lacks(said=[old, new])
+    merged = [{"committedDate": "2026-12-28T10:00:00Z", "messageHeadline": "Fix"}, {"committedDate": "2026-12-31T10:00:00Z", "messageHeadline": "Merge branch 'main' into x"}]
+    assert lacks(said=[old], commits=merged) == {} and set(lacks(reviewDecision="REVIEW_REQUIRED")) == {"merge"}
+
+
+def test_a_record_ends_with_what_it_was_made_for():
+    have = recorded(pull())
+    lost = lambda **more: set(prwatch.lacks(pull(**more), have))  # noqa: E731
+    line = "@@ -40 +40 @@\n other\n-x\n+y"
+    assert lost(headRefOid="b" * 40) == set()                                                        # main merged in, none of the PR's files changed there
+    assert lost(files=[["a.py", "modified", "s2", line]]) == {"test"}                                # main changed one: the box has not seen the two together
+    assert lost(files=[["a.py", "modified", "s2", line + "\n+z"]]) == {"test", "review"} and lost(body="Fixes x and y.") == {"review"}
+
+
+def test_a_pr_is_read_with_its_checks_words_threads_and_place_behind_main(monkeypatch):
+    by = lambda u: {"author": {"login": u}}  # noqa: E731
+    runs = [{"name": "ci", "workflowName": "W", "conclusion": "FAILURE", "startedAt": "1"}, {"name": "ci", "workflowName": "W", "conclusion": "", "status": "QUEUED", "startedAt": "2"},
+            {"name": "gate", "workflowName": "Merge Gate", "conclusion": "SKIPPED"}, {"name": "flaky", "conclusion": "FAILURE"}, {"context": "old", "state": "SUCCESS", "targetUrl": "t"}]
+    said = [{"id": "1", "createdAt": "1", "body": "why?", "url": "w1", **by("ann")}, {"id": "2", "createdAt": "2", "body": "bot text", "url": "w2", **by("cause")},
+            {"id": "3", "createdAt": "3", "body": "ann: because.\nflaky fails on main too. [Authored by AI]", "url": "w3", **by("me")}, {"id": "4", "createdAt": "4", "body": "spam", "isMinimized": True, **by("x")}]
+    pr = pull(body="The Merge Gate runs in the queue, a specific one.", comments=said, statusCheckRollup=runs, reviews=[
+        {"id": "5", "submittedAt": "5", "state": "APPROVED", "body": "LGTM", **by("bo")}, {"id": "6", "submittedAt": "6", "state": "COMMENTED", "body": "", **by("cy")}, {"id": "8", "submittedAt": None, "state": "PENDING", "body": "a draft of mine", **by("me")}, {"id": "7", "submittedAt": "7", "state": "APPROVED", "body": "But the second case is wrong, please fix it first", **by("di")}])
+    note = lambda n, u: {"databaseId": n, "createdAt": "1", "url": f"t{n}", "body": "b", **by(u)}  # noqa: E731
+    threads = [{"isResolved": done, "path": "a.py", "line": 3, "comments": {"nodes": [note(n, "ann"), note(n + 1, "me")]}} for n, done in ((10, True), (20, False))]
+    def gh(*args):
+        line = " ".join(args)
+        return [{k: v for k, v in pr.items() if k not in ("said", "checks", "behind", "on_main", "files")}] if args[0] == "pr" else pull()["files"] if "/files" in line else (
+            [[4, "2026-12-30T00:00:00Z"]] if "/compare/" in line else [["SUCCESS", main["flaky"]]] if "checkRuns" in line else threads)
+    monkeypatch.setattr(prwatch, "gh", gh)
+    main, keep = {"flaky": "CANCELLED"}, dict(pr)
+    assert prwatch.read(PULL)["on_main"] == []                                                       # one stopped on main excuses no failure
+    pr |= keep
+    main["flaky"] = "FAILURE"
+    got = prwatch.read(PULL)
+    assert {c["id"] for c in got["said"] if c["open"]} == {"c2", "r7", "i20"}                        # answered by name, hidden, a short approval, an empty review, resolved: done
+    assert {(c["name"], c["end"], c["named"]) for c in got["checks"]} == {("ci", "PENDING", False), ("gate", "SKIPPED", True), ("flaky", "FAILURE", True), ("old", "SUCCESS", False)}
+    assert got["behind"][0] == 4 and got["on_main"] == ["flaky"] and json.loads(json.dumps(got)) == got
+
+
+def test_which_words_call_a_pr_ready():
+    link = f"[PR 7]({PULL})"
+    for text in (f"{link} is ready for your review.", f"Draft PR ready: {PULL}", f"Ready for your review: {PULL}", f"The fix (12 lines) is ready for the user's review, still a draft: {PULL}",
+                 f"The next release is ready: {link}. All checks are green.", f"{link} is ready for you to review and merge.", f"I fixed the hang ({link}).\n\nThe PR is ready for review.",
+                 f"It did not fail again. {link} is ready for your review when you have time.", f"{link} waits for your review.", f"{link} is ready to take out of draft.",
+                 f"{link} is good to go.", f"{link} can be reviewed now.", f"With no failing checks {link} is ready for review.", f"{link} (the old one is no longer used) is ready for your review.",
+                 f"[o/r#7]({PULL.replace('/pull/', '/issues/')}) is ready for review."):
+        assert prwatch.called(text) == {PULL: False}, text
+    assert prwatch.called(f"{link} is ready to merge: CI is green.") == {PULL: True} == prwatch.called(f"{link} is ready for you to merge.") and prwatch.called("The PR is ready to merge.") == {"": True}
+    assert prwatch.called(f"{link} is ready for your review. {link.replace('7', '8')} is not.") == {PULL: False}
+    for text in (f"{link} is not ready yet.", f"Not ready to merge yet: {link}", f"I don't call {link} ready to merge yet.", f"{link} is ready for your review once CI passes.", f"{link} fixes the hang.",
+                 f"Before {link} is ready for review it needs a box.", f"Your words were \"ready for review\" on {link}.", f"`gh pr ready` is yours: {link}", f"Is {link} ready to merge?",
+                 f"{link} is ready for its pack run.", f"The box is ready. {link} is tested on it now.", f"I will tell you when {link} is ready to merge.",
+                 f"{link} is almost ready for review.", f"{link} was ready for review yesterday, now it conflicts.", f"{link} is ready for review (once CI passes).", f"{link} waits for your approval of the plan.",
+                 f"{link} stays a draft: no ready, no reviewers.", f"{link} now conflicts, do not merge it."):
+        assert prwatch.called(text) == {}, text
+
+
+def test_nobody_is_told_that_a_pr_is_ready_while_it_is_not(home, monkeypatch, capsys):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    monkeypatch.setattr(cli, "WHO", "s")
+    monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+    monkeypatch.setattr(links, "for_chat", lambda cfg, *texts, **k: texts)
+    now, n = {"pr": pull(reviewDecision="REVIEW_REQUIRED")}, len(chat_texts())
+    monkeypatch.setattr(prwatch, "read", lambda url: now["pr"] or (_ for _ in ()).throw(ValueError("no GitHub relay answered in 90 s")))
+    def refused(*argv):
+        with pytest.raises(SystemExit) as e:
+            cli.main([*argv])
+        return str(e.value)
+    ready = f"{PULL} is ready for your review."
+    assert "no box test" in (why := refused("say", ready)) and "no review of the present" in why and "review required" not in why and len(chat_texts()) == n
+    assert "present one" in refused("pr", "tested", PULL, "--commit", "b" * 8, "--box", "g06u08", "--log", "/l") and "usage" in refused("pr", "tested", PULL, "--commit", "a" * 8)
+    cli.main(["pr", "tested", PULL + "/files", "--commit", "a" * 8, "--box", "g06u08", "--log", "/l"])
+    assert "no box test" not in (why := refused("pr", "check", PULL)) and "no review of the present" in why
+    cli.main(["pr", "reviewed", PULL, "--commit", "a" * 8, "--note", "nothing to cut; true"])
+    cli.main(["pr", "check", PULL])
+    assert "pass" in (out := capsys.readouterr().out) and "for the merge: review required" in out
+    now["pr"] = pull(state="MERGED")
+    assert "is merged" in refused("pr", "check", PULL) and "is merged" in refused("say", ready)
+    now["pr"] = pull(reviewDecision="REVIEW_REQUIRED")
+    assert "review required" in refused("say", f"{PULL} is ready to merge.") and "Write the full link" in refused("say", "The PR is ready to merge.")
+    now["pr"] = pull(url=(other := PULL.replace("7", "8")), reviewDecision="REVIEW_REQUIRED")
+    assert "no box test" in refused("ask", f"{other} is ready for review. May I ask Ann?", "--default", "yes", "--harm") and not store.read_json(daemon.asks_path("p"), [])
+    now["pr"] = None                                                     # the workstation is away: unknown is no pass
+    assert "unknown whether" in refused("say", ready) and "unknown whether" in refused("pr", "check", PULL) and len(chat_texts()) == n
+    cli.main(["say", f"{PULL} is not ready yet, the box test runs."])
+    now["pr"] = pull(reviewDecision="REVIEW_REQUIRED")
+    cli.main(["say", ready])
+    assert len(chat_texts()) == n + 2 and agent("s")["prs"][PULL]["ready"] and "watched until" in refused("pr", "unwatch", PULL) and PULL in agent("s")["prs"]
+    # from here the daemon watches it, with no model: only what starts to fail wakes the stream
+    def look(**more):
+        with store.agent("p", "s") as a:
+            a["prs"][PULL]["next"], a["inbox"] = 0, []
+        monkeypatch.setattr(daemon, "job", lambda *a, **k: (0, json.dumps(pull(**({"reviewDecision": "REVIEW_REQUIRED"} | more)))))
+        daemon.run_prs("p", store.project("p"))
+        return "\n".join(m["text"] for m in agent("s")["inbox"])
+    assert look() == "" == look(checks=[check("ci", "PENDING")]) == look(behind=[5, store.datetime.datetime.now(store.datetime.timezone.utc).isoformat()])
+    assert "called ready" in (news := look(mergeable="CONFLICTING")) and "conflict with main" in news and look(mergeable="UNKNOWN") == "" == look(mergeable="CONFLICTING")
+    assert "[a]" in look(checks=[check("a", "FAILURE"), check("b", "FAILURE")]) and look(checks=[check("a", "FAILURE")]) == ""           # one of two mended is no news
+    assert "no box test" in (news := look(files=[["a.py", "modified", "s2", "+q"]])) and "no review" in news and look(files=[["a.py", "modified", "s3", "+r"]]) == ""        # once, not at each push
+    assert "@ann: why?" in (news := look(said=[word("c9", "ann", "why?", open=True)])) and news.count("why?") == 1 and "no answer" not in news
+    assert agent("s")["prs"][PULL]["test"]["box"] == "g06u08" and "state: MERGED" in look(state="MERGED") and PULL not in agent("s")["prs"]
 
 
 def test_gh_shim_leaves_draft_reviewers_and_merges_to_the_user(monkeypatch):
@@ -3088,7 +3218,7 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 4040, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 4165, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):
@@ -3143,7 +3273,7 @@ def test_a_word_to_the_user_about_a_decision_with_no_ask_or_an_unclear_one_is_re
     for text in ("Ask #1 is settled. I am waiting for your ok to wipe f202.", "I fix items 1-4 only if you say so.", "Should I roll f202 now?", "Do you want me to roll f202?"):
         r = run_cli("say", text, who="s")
         assert r.returncode != 0 and FULL_2 in r.stderr and "ttp2 ask" in r.stderr, text
-    r = run_cli("say", "[PR 4](https://x/4) is waiting for your review.\nPOST to https://x/y: Should we bump it? [Authored by AI]", who="s")
+    r = run_cli("say", "[PR 4](https://x/4) is still in test.\nPOST to https://x/y: Should we bump it? [Authored by AI]", who="s")
     assert r.returncode == 0 and len(chat_texts()) == n + 3
 
 
@@ -3181,6 +3311,7 @@ def test_news_that_needs_nobody_is_kept_from_the_chat_and_wanted_messages_never(
     monkeypatch.setattr(cli, "WHO", "s")
     monkeypatch.setattr(cli, "ENV_PROJECT", "p")
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
+    monkeypatch.setattr(cli, "pr_gate", lambda *_: None)                  # PR 4 is not on GitHub
     seen, p = [], {"hold": 0.9, "answers": 0.3, "must": 0.5}
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (seen.append(state) or p if "hold" in qs else dict.fromkeys(qs, 0.1), 0.00002))
 

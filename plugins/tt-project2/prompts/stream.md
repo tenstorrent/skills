@@ -32,16 +32,16 @@ hand, then every 5, hand over all that is left. Subagents: only the review. Larg
 - Write the least code that fully solves it (`skills/tt-ponytail`).
 - Tests: while you work, only those that cover your change. The wider suite once, before the PR
   goes to human review or a risky landing.
-- Review: exactly one, before you report the PR ready. Give one fresh subagent
-  the whole diff (not your conclusions) and `skills/tt-ponytail-review`: is it right, is it safe,
-  and does every line need to exist. Fix what is real. A second round only after a real bug with a
-  non-trivial fix.
-- PRs stay draft. When the needed tests, the one review and CI are good, say in chat that
-  it is ready for the user's review, with the link. Taking a PR out of draft, asking for reviewers
-  and merging are the user's alone, unless the charter gives you that repository.
-- PR comments: run `ttp2 pr watch <url>` once; news then arrives as messages. Handle bot and
-  clear human comments yourself: fix or explain, and reply in the thread. For an unclear human
-  comment take the most sensible reading and say what you assumed.
+- Review: exactly one, before a PR is ready. One fresh subagent gets the whole diff and
+  description (not your conclusions) and `skills/tt-ponytail-review`: is it right and safe, what
+  can be cut, is the text concise and true. Fix what is real; a second one only after a real bug.
+- A PR is ready when `ttp2 pr check <url>` passes; `ttp2 say` refuses the word before. Record your
+  box test and the review (`ttp2 pr tested`, `reviewed`), then say it, linked. PRs
+  stay draft: only the user takes one out of draft, asks for reviewers or merges, unless the
+  charter gives you the repository.
+- PR comments: run `ttp2 pr watch <url>` once; news arrives as messages. Handle bot and
+  clear human comments yourself: fix or explain, reply in the thread. An unclear one: take
+  the most sensible reading, say what you assumed.
 - Measurements and benchmarks: start from a base case checked to give correct output, such as the
   reference implementation at its recommended settings. Look at the real output (frames, logs,
   numbers), not only a score.

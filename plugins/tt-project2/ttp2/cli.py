@@ -3,9 +3,10 @@
 """ttp2: the command line for the user's chat and for the agents (inside a turn, project and caller come from the environment)."""
 from __future__ import annotations
 
-import argparse, contextlib, fcntl, getpass, os, plistlib, pwd, re, shlex, shutil, subprocess, sys, time, uuid
+import argparse, contextlib, fcntl, getpass, json, os, plistlib, pwd, re, shlex, shutil, subprocess, sys, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 
-from . import budget, daemon, do, engine, ghshim, hold, links, relay, report, route, screen, store
+from . import budget, daemon, do, engine, ghshim, hold, links, prwatch, relay, report, route, screen, store
 
 WHO = os.environ.get("TTP2_WHO", "")          # set inside a turn: "coordinator" or a stream's name
 ENV_PROJECT = os.environ.get("TTP2_PROJECT", "")
@@ -110,11 +111,13 @@ def cmd_say(a):
                 "these, name it (ask #<n>): its full text is then added by itself.\n" + "\n".join(map(report.ask_text, daemon.open_asks(name) if m else hits))
                 + "\nIf it is a new decision that could hurt people or that the user kept for themselves: ttp2 ask \"<question, with its options>\" "
                 "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and act.")
+        lead = {x.lower() for x in re.findall(r"@([\w.-]*\w)", LEAD.match(head)[0])}
+        if not (talk := bool(lead) and lead <= store.agents(name).keys()):
+            pr_gate(name, head + sep + draft)
         more = "\n\n".join(filter(None, (report.ask_text(q, head) for q in hits)))
         text = "\n\n".join(filter(None, (head.rstrip(), more, sep + draft))) if more else head + sep + draft
         up = WHO != "coordinator" and re.match(LEAD.pattern + r"@coordinator\b", text, re.I) and store.event(name, "note", text, sender=WHO, wake=False)
-        lead = {x.lower() for x in re.findall(r"@([\w.-]*\w)", LEAD.match(text)[0])}
-        held = not (more or sep) and screen.unasked(name, WHO, text, talk=bool(lead) and lead <= store.agents(name).keys())
+        held = not (more or sep) and screen.unasked(name, WHO, text, talk=talk)
         row = store.chat(name, WHO, "say", text, **({"held": held} if held else {}))
         return print({"chat": f"sent to the chat side as #{row['id']}: it answers them, not the user. What the user must know: open with \"For the user:\"",
                True: f"kept as #{row['id']} in the chat log (ttp2 chatlog), not shown to the user: they want only answers and final verdicts that need a person. Do not send it again; what the "
@@ -210,6 +213,7 @@ def cmd_ask(a):
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
         return
     text, default, items = *links.for_chat(cfg, text, default, who=f"{name}/{WHO}"), tie(name, WHO, a.item)
+    pr_gate(name, text)
     with store.edited(daemon.asks_path(name), []) as asks:
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
              "default": default, "harm": bool(a.harm), "gate": a.gate, "job": store.job(), "items": items, "status": "open", "posted": store.now()}
@@ -412,12 +416,54 @@ def cmd_watch(a):
                      f"exit {w['code']}" if w.get("ran") else "not run yet") + f": {w['cmd']}" for n, w in sorted(ws.items())) or "no watchers")
 
 
+def pr_read(url: str) -> dict:
+    try:
+        return prwatch.read(url)
+    except ValueError as e:
+        die(f"unknown whether {url} is ready: GitHub could not be read ({e}). Do not call it ready; try again later: ttp2 wait --minutes 20 --note 'GitHub'")
+
+
+def pr_lacks(name: str, url: str, merge: bool) -> dict:
+    """What a PR lacks; dies if that keeps it from being called ready: for a review, not what only a reviewer can clear."""
+    if (pr := pr_read(url))["state"] != "OPEN":
+        die(f"{url} is {pr['state'].lower()}: there is nothing to be ready for")
+    bad = prwatch.lacks(pr, store.agents(name))
+    if lines := [f"- {t}" for k, t in bad.items() if merge or not k.startswith("merge")]:
+        die(f"{url} is not ready, so do not call it that (\"not ready yet\" may be said). Bring it to pass `ttp2 pr check <url>`:\n" + "\n".join(lines))
+    return bad
+
+
+def pr_gate(name: str, text: str) -> None:
+    """Nobody is told that a PR is ready while it is not (user 12-31). One that is gets watched as such until it is merged or closed."""
+    if "" in (prs := prwatch.called(text)):
+        die("not sent: it calls a PR ready without its link. Write the full link")
+    for url, lacks in [*zip(prs, ThreadPoolExecutor().map(lambda u: pr_lacks(name, u, prs[u]), prs))]:     # all of them, before one is marked
+        for who in [n for n, x in store.agents(name).items() if url in (x.get("prs") or {})] or [WHO]:
+            with store.agent(name, who) as ag:
+                ag.setdefault("prs", {}).setdefault(url, {}).update(ready=store.now(), lacks=[*lacks])
+
+
 def cmd_pr(a):
-    who = a.who or WHO or die("which stream? --who")
-    with store.agent(name := resolve(a.project), who) as ag:
+    url, who = (prwatch.PR.match(a.url) or die(f"not the link of a GitHub pull request: {a.url}"))[0], a.who or WHO
+    if a.op == "read":              # for the daemon
+        return print(json.dumps(pr_read(url)))
+    name = resolve(a.project)
+    if a.op == "check":
+        return print("\n".join([f"pass, it may be called ready for review: {url}", *pr_lacks(name, url, False).values()]))
+    if not who or a.op == "tested" and not (a.commit and a.box and a.log) or a.op == "reviewed" and not (a.commit and a.note):
+        die("usage: ttp2 pr watch|unwatch <url> [--who <stream>] | tested <url> --commit <sha> --box <box> --log <link> | reviewed <url> --commit <sha> --note \"<verdict>\"")
+    if rec := {"tested": "test", "reviewed": "review"}.get(a.op):
+        pr = pr_read(url)
+        if len(a.commit) < 7 or not pr["headRefOid"].startswith(a.commit):
+            die(f"the head of {url} is {pr['headRefOid']}, not {a.commit}: record what was done on the present one")
+        rec = {rec: {"ts": store.now(), "mark": prwatch.marks(pr)[rec], "commit": a.commit, "box": a.box, "log": a.log, "note": a.note}}
+    with store.agent(name, who) as ag:
         prs = ag.setdefault("prs", {})
-        prs.setdefault(a.url, {}).update(items=tie(name, who, a.item)) if a.op == "watch" else prs.pop(a.url, None)
-    print(f"{who} {'now watches' if a.op == 'watch' else 'stopped watching'} {a.url}" + (": new comments, check results and merges arrive as messages" if a.op == "watch" else ""))
+        if a.op == "unwatch" and prs.pop(url, {}).get("ready"):
+            die("it was called ready: it is watched until it is merged or closed")
+        if a.op != "unwatch":
+            prs.setdefault(url, {}).update(rec or {"items": tie(name, who, a.item)})
+    print(f"recorded for {url}" if rec else f"{who} stopped watching {url}" if a.op == "unwatch" else f"{who} now watches {url}: new comments, check results and merges arrive as messages")
 
 
 def cmd_item(a):
@@ -735,7 +781,8 @@ def main(argv: list[str] | None = None) -> None:
         ("--by-hand", {"metavar": "WHY", "help": "this legwork needs your own judgement at each step"}), ("--on!", {"help": "user: use hosted models in this project"}),
         ("--off!", {"help": "user: use none"}), "-p --project", ("--run", {"type": int, "help": argparse.SUPPRESS}))
     add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"", "name", "command")
-    add("pr", cmd_pr, "watch a pull request for comments and check results", one_of("watch", "unwatch"), "url", "--who", "-p --project", item)
+    add("pr", cmd_pr, "pull requests: what one lacks to be called ready, record its box test or review, watch it", one_of("check", "tested", "reviewed", "watch", "unwatch", "read"), "url", "--who", "-p --project",
+        "--commit", "--box", "--log", "--note", item)
     add("item", cmd_item, "the work list: add, give, report, done, drop, reopen, ls. A chat keeps work until the project reaches the box: add \"<goal>\" --chat --next --check --within",
         one_of("add", "give", "report", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project", "--chat", "--next", "--check", ("--within", whole),
         ("--behind", {"type": int, "help": "report: it is queued behind this open item"}))

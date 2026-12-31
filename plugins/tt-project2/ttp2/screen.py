@@ -192,7 +192,6 @@ def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
                  "it does not say that, or says it is running, queued, or not started yet")}), hosted_qs=bool(when))
     yes = lambda k, least: (p or {}).get(k, 0) >= least  # noqa: E731
     verdict = "met" if yes("met", 0.5) else "broken" if yes("broken", 0.6) or yes("gone", 0.9) else "blind" if yes("blind", 0.55) else "wait"
-    log(name, "wait", rec, to=who, verdict=verdict)
     return verdict, f"judge {rec['judge']}" if p else "no judge answered: " + ("; ".join(rec["errs"]) or "none on this machine")
 
 
