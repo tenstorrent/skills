@@ -169,8 +169,9 @@ def pressing(name: str, text: str, to: str) -> bool:
     """`to` is in the middle of a turn: must the coordinator know now that this waits for it? Yes too when no judge answers."""
     if ORDER.search(text):
         return True
-    p, _rec = ask(text, {"late": ("Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
+    p, rec = ask(text, {"late": ("Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
                                  "someone is kept waiting?", "reading it late does harm", "half an hour later is fine")})
+    log(name, "late", rec, to=to, text=scrub(text)[:300])
     return p is None or p["late"] >= 0.5
 
 

@@ -3,9 +3,8 @@
 Your project's folder is tt-project2's own source. After your project's daily review, do this in
 the same turn. The numbers above cover every project on this machine.
 
-1. Find what the harness itself cost or blocked yesterday. Look at: cold starts and failed turns
-   across projects; coordinator share of spend; turns that ended without a STATE line or kept
-   "working"; waits that timed out; asks the user had to answer; anything in the `HARNESS:` lines.
+1. Find what the harness itself cost or blocked yesterday, over all projects: what daily.md names,
+   failed turns, wakes that led to nothing, and the `HARNESS:` lines.
    A complaint without a number is a lead, not a finding: check it in that project's turn log first.
 2. Pick the one cause that wastes the most and fix it at its root, with the smallest change. Prefer
    removing or rewording over adding. A daemon or prompt change gets the test that covers it and one

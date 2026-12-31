@@ -406,7 +406,7 @@ def test_only_what_could_hurt_people_or_the_user_gated_is_asked_of_the_user(home
     store.write_json(daemon.asks_path("p"), asks)
     daemon.run_asks("p")
     assert daemon.open_asks("p") and "> Ask #1 from s" in chat_texts()[-1] and "> Still open: it waits for the user's word." in chat_texts()[-1]
-    assert "> Roll f201 to the new firmware?\n> Recommendation: roll it\n> Still open" in report.header("p", store.project("p"))
+    assert "open ask #1 from s" in (head := report.header("p", store.project("p"))) and "Roll f201 to the new firmware?" in head and "Recommendation" not in head
 
 
 def test_harm_ask_waits_and_answer_reaches_the_asker(home):
@@ -1261,11 +1261,14 @@ def test_messages_behind_a_long_turn_wake_the_coordinator_only_when_one_cannot_w
     seen = []
     monkeypatch.setattr(screen, "pressing", lambda name, text, to: seen.append(text) or "stop" in text)
     for text, n in (("the table is updated", 0), ("stop the job on box 7", 1)):
-        daemon.deliver("p", "s", text, sender="user")
+        daemon.deliver("p", "s", text, sender="peer")
         aged("s", 1000 - 90 * n)
         for _ in range(3):
             daemon.step("p")
         assert len(events_of("stream_busy")) == n and seen[-1] == text
+    assert "stop the job on box 7" in (told := events_of("stream_busy")[-1]["text"]) and "1 of 2 message(s)" in told and "the table" not in told
+    aged("s", 4000), daemon.step("p")                                                    # an hour on: what was told is not told again
+    assert len(events_of("stream_busy")) == 1 and seen.pop() == "the table is updated"
     assert len(seen) == 2 and [m["text"] for m in agent("s")["inbox"]] == seen          # each is looked at once, and none is lost
     set_stream("w", "waiting", not_before=store.now() + 9999)                            # held after failures: it cannot take it
     set_stream("off", "stopped"), set_stream("long", "waiting", not_before=store.now() + 9999)
@@ -1516,7 +1519,7 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
     for _ in range(3):
         daemon.step("p")
     busy = [e for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "stream_busy"]
-    assert len(busy) == 1 and "2 message(s) wait for s" in busy[0]["text"] and "in a turn since" in busy[0]["text"]
+    assert len(busy) == 1 and "2 of 2 message(s) that wait for s" in busy[0]["text"] and "in a turn since" in busy[0]["text"]
     run_cli("stream", "-p", "p", "stop", "s")                        # the advertised way to deliver now works
     run_cli("stream", "-p", "p", "resume", "s")
     spin(lambda: any("hello" in m.get("text", "") for t in daemon.running_turns("p") for m in t["messages"]))

@@ -38,8 +38,9 @@ def header(name: str, cfg: dict) -> str:
     day, led = budget.day_start(now := store.now()), [r for r in budget.ledger() if r.get("project") == name]
     lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} ==" + " PAUSED: no new turns start until `ttp2 resume`" * bool(cfg.get("paused")),
              f"money: {budget.line(now)}; this project today {store.usd(sum(r.get('usd') or 0 for r in led if r['ts'] >= day))}"]
-    if hold.holds():
-        lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
+    if held := hold.holds():
+        new = sorted(k for k, v in held.items() if v.get("since", 0) > now - 86400)
+        lines.append(f"on hold, never touch: {len(held)} names; `ttp2 hold ls` lists them, ssh to one is refused" + f"; new since yesterday: {', '.join(new)}" * bool(new))
     lines.append(f"streams ({len(streams)}):" if (streams := [a for a in store.agents(name).values() if a["role"] == "stream"]) else "streams: none yet")
     for a in streams:
         mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day and r.get("kind") != "warm" and r.get("role") != "do"]
@@ -49,7 +50,7 @@ def header(name: str, cfg: dict) -> str:
                 f"| wakes on: {w['note'][:80]} (by {store.clock(w['deadline'])})" if (w := a.get("wait")) else "",
                 f"| watches {len(a['prs'])} PR(s)" if a.get("prs") else "", f"| {len(a['inbox'])} message(s) queued" if a.get("inbox") else ""]
         lines.append(" ".join(filter(None, bits)))
-    lines += [ask_text(q) for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]
+    lines += [f"open ask #{q['id']} from {q['who']}, {store.clock(q['ts'])} (`ttp2 asks` has it in full): {' '.join(q['text'].split())[:160]}" for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]
     lines.append(f"work list: {sum(not i['done'] and not i['dropped'] for i in items(name).values())} open")
     return "\n".join(lines)
 

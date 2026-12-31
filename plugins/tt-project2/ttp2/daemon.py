@@ -715,12 +715,15 @@ def step(name: str) -> None:
         except (Exception, SystemExit):
             log(f"{name}: {check.__name__} failed, going on\n{traceback.format_exc()}")
     for who, a in store.agents(name).items():
-        if a["role"] == "stream" and a["status"] != "stopped" and (due := [x for x in a["inbox"] if not x.get("quiet") and any(
+        if a["role"] == "stream" and a["status"] != "stopped" and (due := [x for x in a["inbox"] if not x.get("quiet") and (x["from"] == "user" or not x.get("told")) and any(
                 a.get("looked", 0) < x["ts"] + s <= store.now() for s in (900, 3600))]):        # a look after 15 min and after an hour
             with store.agent(name, who) as b:
                 b["looked"] = store.now()
-            if any(x["from"] == "user" and (a["status"] != "running" or x["ts"] < store.now() - 3600) or screen.pressing(name, x["text"], who) for x in due):
-                store.event(name, "stream_busy", f"{len(a['inbox'])} message(s) wait for {who} ({a['status']}), the oldest over 15 min. " + busy(name, who), who=who)
+            if late := [x for x in due if x["from"] == "user" and (a["status"] != "running" or x["ts"] < store.now() - 3600) or screen.pressing(name, x["text"], who)]:
+                with store.agent(name, who) as b:              # each is told once
+                    b["inbox"] = [x | {"told": True} if x["ts"] in {y["ts"] for y in late} else x for x in b["inbox"]]
+                store.event(name, "stream_busy", f"{len(late)} of {len(a['inbox'])} message(s) that wait for {who} ({a['status']}) may not keep. " + busy(name, who) + "".join(
+                    f"\n- from {x['from']}, {store.fmt_age(store.now() - x['ts'])} ago: {' '.join(x['text'].split())[:300]}" for x in late), who=who)
         if a["status"] == "running":
             m = store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None
             if not m or m.get("status") != "running":      # its turn is over or gone (a crash in between): heal
