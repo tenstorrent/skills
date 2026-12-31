@@ -4047,28 +4047,29 @@ def test_report_jobs_waste_classes(home):
     new_project(home)
     job_file(*[job_row(i, "tt", route=False) for i in range(1, 5)])
     t0 = store.now() - 1000
-    # Before the four turns: one turn of agent s, $5, same STATE line, counted as no waste.
     # The four turns cost $1, $2, $4, $8 = $15 of $5 + $15 = $20 -> 75% of paid spend:
     # failed: ok False, $1; dropped items: job 2's only item was dropped, $2;
     # work after an item was reopened: job 3's item was added, done, then reopened by the user with no job on the reopen row before its turn, $4;
-    # turns that changed nothing: turn t4 ends in the same STATE line as the turn before it of agent s, $8.
-    store.write_json(store.pdir("p") / "turns" / "prev-s.json", {"result": "all good\nSTATE: waiting - x"})
-    store.write_json(store.pdir("p") / "turns" / "t4.json", {"result": "nothing new\nSTATE: waiting - x"})
+    # turns that did nothing: turn t4 is one model call, $8. The $5 are no waste: $2 acted and ended in the same STATE line, $1 had background work, $2 answered the user in one call.
+    for t in ("prev-s", "t4"):
+        store.write_json(store.pdir("p") / "turns" / f"{t}.json", {"result": "STATE: waiting - x"})
     store.append(store.pdir("p") / "items.jsonl", {"id": 1, "ts": t0, "op": "add", "text": "dropped", "who": "s", "job": ["2-tt"]})
     store.append(store.pdir("p") / "items.jsonl", {"ts": t0 + 1, "op": "drop", "item": 1, "evidence": "no need", "who": "s", "job": ["2-tt"]})
     store.append(store.pdir("p") / "items.jsonl", {"id": 2, "ts": t0, "op": "add", "text": "reopened", "who": "s", "job": ["3-tt"]})
     store.append(store.pdir("p") / "items.jsonl", {"ts": t0 + 2, "op": "done", "item": 2, "evidence": "commit 1", "who": "s", "job": ["3-tt"]})
     store.append(store.pdir("p") / "items.jsonl", {"ts": t0 + 3, "op": "reopen", "item": 2, "evidence": "it broke", "who": "user"})
     rec = lambda usd, turn, ts, who="s", **kw: budget.record({"project": "p", "who": who, "role": "stream", "kind": "work", "engine": "claude", "usd": usd, "ok": True, "turn": turn, "ts": ts, **kw})  # noqa: E731
-    rec(5.0, "prev-s", t0 - 10)
+    rec(2.0, "prev-s", t0 + 24, calls=9)
+    rec(1.0, "background", t0 + 25, calls=1, secs=900)
+    rec(2.0, "answer", t0 - 10, calls=1, kind="user")
     rec(1.0, "t1", t0 + 20, who="a", ok=False, job=["1-tt"])
     rec(2.0, "t2", t0 + 21, who="a", job=["2-tt"])
     rec(4.0, "t3", t0 + 22, who="a", job=["3-tt"])
-    rec(8.0, "t4", t0 + 23, job=["4-tt"])
+    rec(8.0, "t4", t0 + 23, calls=1, secs=8, job=["4-tt"])
     waste = [l for l in report.jobs("p", 0) if l.startswith("- Waste")][0]
     assert "75% of paid spend" in waste, waste
     assert "failed turns $1.00" in waste and "dropped items $2.00" in waste, waste
-    assert "work after an item was reopened $4.00" in waste and "turns that changed nothing $8.00" in waste, waste
+    assert "work after an item was reopened $4.00" in waste and "turns that did nothing $8.00" in waste, waste
 
 
 def test_report_jobs_quality_of_a_reopened_opus_item(home):

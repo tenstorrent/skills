@@ -143,12 +143,10 @@ def jobs(name: str | None, since: float) -> list[str]:
     out.append("- Delivered work (TT first may be reopened at most 25 points more often and take at most 25% longer; failed turns are only for information): " + "; ".join(
         f"{what} {back[s]} of {ended[s]} items reopened, median job {statistics.median([r['secs'] for r in mine if r['route'] and r['side'] == s and not r['live']] or [0]) / 3600:.1f} h, {bad[s]} failed turns"
         for s, what in (("tt", "TT first"), ("opus", "Opus only"), ("", "no lot"))) + ".")
-    waste, last = collections.Counter(), {}
-    for r in sorted((r for r in led if paid(r) and r.get("turn")), key=lambda r: r["ts"]):        # each turn once: the first rule that fits
-        state = re.findall(r"STATE:.*", (store.read_json(store.pdir(r["project"]) / "turns" / f"{r['turn']}.json") or {}).get("result") or "")[-1:]
-        same, last[r["project"], r["who"]] = state and state == last.get((r["project"], r["who"])), state
+    waste = collections.Counter()
+    for r in (r for r in led if paid(r) and r.get("turn")):        # each turn once: the first rule that fits
         waste["failed turns" if not r.get("ok") and not r.get("stopped") else "dropped items" if any(all(owns.get(f, [False])) for f in fams(r)) else "work after an item was reopened"
-              if any(r["ts"] > again.get(f, 1e12) for f in fams(r)) else "turns that changed nothing" if same or r["role"] == "coordinator" and r.get("calls") == 1 else ""] += paid(r)
+              if any(r["ts"] > again.get(f, 1e12) for f in fams(r)) else "turns that did nothing" if r.get("calls") == 1 and r.get("secs", 0) < 60 and r.get("kind") != "user" else ""] += paid(r)
     waste.pop("", None)
     return out + [f"- Waste (target under 10%): {sum(waste.values()) / total:.0%} of paid spend" + "".join(f"; {k} {store.usd(v)}" for k, v in waste.most_common()) + "."]
 

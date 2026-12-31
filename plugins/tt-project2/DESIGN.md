@@ -327,8 +327,9 @@ numbers instead; their rules were written down before the first result.
   family as one unit and the spread of the uncapped costs (with the capped one it held the truth only 83 to 89% of the time);
   over 20 points either way there is no verdict. Rows of kind "bench" are left out.
 - **Waste** is paid spend that led to nothing. Each turn counts once, by the first rule that fits: it failed; all items
-  of its family were dropped; an item was reopened in its family before it; it changed nothing (the same STATE line as the
-  turn before, or a coordinator turn of one call). Keep-warm no-ops are shown apart.
+  of its family were dropped; an item was reopened in its family before it; it did nothing (one model
+  call in under a minute, not begun by the user's own message; a longer turn of "one call" had background work, which the count of
+  calls leaves out). Until 12-31 the same STATE line as the turn before counted too, but most of those turns had acted. Keep-warm no-ops are shown apart.
 - **Quality** is judged on what was delivered (user 12-29, #178, #180): items reopened at most 25 points more often in "tt", and
   the median time from a job's start to its last turn at most 25% longer. A kind past either limit, with enough jobs to be sure,
   leaves "TT first". Failed turns are shown only for information: what they cost is in the saving.
