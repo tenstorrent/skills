@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ from typing import Any, Callable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from environment import ROOT, DEPENDENCY_SKILLS, dependency_root, environment
 from telemetry_hooks import load_telemetry
+from progress import Progress, telemetry_report, telemetry_revision
 from check_model_contract import (
     HYBRID_CATEGORIES, ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
 )
@@ -780,6 +782,107 @@ def tracked_goal(function):
     return run
 
 
+def saved_report(log_dir, manifest_values):
+    """Only reopen a saved page. A resume preview must not start a collector or publish."""
+    log_dir = log_dir.resolve()
+    pages = {"local": log_dir / "progress.html", "telemetry": log_dir / "telemetry" / "progress.html"}
+    selected = manifest_values.get("progress_report")
+    # Older manifests did not record the selection. Use the most recent saved page.
+    candidates = [pages[selected]] if selected in pages else pages.values()
+    available = {}
+    for path in candidates:
+        try:
+            if path.is_file() and (stat := path.stat()).st_size:
+                available[path] = stat.st_mtime_ns
+        except OSError:
+            continue
+    return max(available, key=available.get, default=None)
+
+
+def show_progress(args, status, report):
+    args._telemetry_status = status
+    print(status, file=sys.stderr, flush=True)
+    if report:
+        print(f"BRING-UP PROGRESS: {report}", file=sys.stderr, flush=True)
+
+
+def setup_progress(args, log_dir, model, before, stage=None):
+    """Select a fresh report at launch and after each begin_stage hook."""
+    report = None
+    if args._telemetry is None:
+        reason = "The selected plugin could not load." if args.telemetry_plugin else "No plugin selected."
+        status = f"WARNING: Telemetry OFF. {reason} No automatic token or cost accounting."
+    else:
+        try:
+            report = telemetry_report(log_dir, before, args.dry_run, stage=stage)
+            status = ("Telemetry preview only. No live collection." if args.dry_run
+                      else "Telemetry ON locally. Upload and cost coverage are separate.")
+        except ValueError as exc:
+            status = f"WARNING: Telemetry report unverified. {exc}. Token and cost accounting unconfirmed."
+    if stage is not None and report == args._telemetry_report and status == args._telemetry_status:
+        return
+    args._telemetry_report = report
+    if report:
+        if args._progress is not None:
+            report_event(args, "finish", "replaced")
+            args._progress = None
+    else:
+        if args._progress is None:
+            args._progress = Progress.plan(log_dir, model, args.prompt_files, args.start_index,
+                                           stage or args.resume_stage, args.dry_run)
+        args._progress.state["telemetry"] = status
+        report_event(args, "publish", True)
+        if args._progress:
+            report = args._progress.path
+    show_progress(args, status, report)
+    if report:
+        selected = "telemetry" if args._telemetry_report else "local"
+        try:
+            append_manifest(log_dir / "manifest.txt", [f"progress_report={selected}"])
+        except OSError as exc:
+            print(f"Could not record progress report: {exc}", file=sys.stderr)
+
+
+def report_event(args, method, *values):
+    """A report failure must never change a goal, check or recovery outcome."""
+    report = getattr(args, "_telemetry_report", None)
+    if method == "announce":
+        report = getattr(args, "_preview_report", None) or report
+    if report is not None and method in ("begin", "announce"):
+        print(f"Stage {values[0]} progress: {report}", file=sys.stderr, flush=True)
+    progress = getattr(args, "_progress", None)
+    if progress is not None:
+        try:
+            getattr(progress, method)(*values)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"Progress report unavailable: {exc}", file=sys.stderr)
+            args._progress = None
+
+
+def progress_input(args, input_items):
+    report = getattr(args, "_telemetry_report", None)
+    status = getattr(args, "_telemetry_status", "")
+    if report is not None:
+        input_items.append({"type": "text", "text": (
+            f"In your first update for this stage tell the user: {status} "
+            f"Offer [Bring-up progress]({report.as_uri()})."
+        )})
+        return
+    progress = getattr(args, "_progress", None)
+    if progress is not None and progress.active is not None:
+        command = shlex.join([sys.executable, str(ROOT / "scripts/progress.py"),
+                              "--log-dir", str(progress.directory), "--stage", str(progress.active)])
+        input_items.append({"type": "text", "text": (
+            f"In your first update tell the user: {status} Offer this local progress link: "
+            f"[Bring-up progress]({progress.path.as_uri()}). The runner updates stage state automatically. "
+            "When verified scalar metrics are available, add them with "
+            f'`{command} --metric "LABEL=VALUE"` (repeat --metric for each measurement). '
+            "Use actual labels and numbers only. Reporting failures do not change stage gates."
+        )})
+    elif status:
+        input_items.append({"type": "text", "text": f"In your first update tell the user: {status}"})
+
+
 def telemetry_input(args, input_items):
     telemetry = getattr(args, "_telemetry", None)
     if telemetry is not None:
@@ -834,6 +937,7 @@ def execute_goal(
     input_items, _missing = input_items_for_objective(repo, objective)
     source_access_input(args, input_items)
     telemetry_input(args, input_items)
+    progress_input(args, input_items)
     with output_log.open("w", encoding="utf-8") as log:
         started = client.request("thread/start", thread_start_params(args, repo), log)
         thread = started.get("thread")
@@ -917,6 +1021,7 @@ def execute_resumed_goal(
     input_items, _missing = input_items_for_resume(repo, message, objective)
     source_access_input(args, input_items)
     telemetry_input(args, input_items)
+    progress_input(args, input_items)
     with output_log.open("w", encoding="utf-8") as log:
         state = StageState(
             thread_id=thread_id,
@@ -1096,12 +1201,14 @@ def remediation_objective(
     return objective
 
 
-def append_status(log_dir: pathlib.Path, name: str, goal_status: str, check_status: str, telemetry=None) -> None:
+def append_status(log_dir: pathlib.Path, name: str, goal_status: str, check_status: str, args) -> None:
     status = log_dir / "STATUS.md"
     if not status.exists():
         status.write_text("| stage | goal | check |\n|---|---|---|\n", encoding="utf-8")
     with status.open("a", encoding="utf-8") as f:
         f.write(f"| {name} | {goal_status} | {check_status} |\n")
+    args._stage_result = (goal_status, check_status)
+    telemetry = getattr(args, "_telemetry", None)
     if telemetry is not None:
         telemetry.safe_hook("stage_result", goal_status, check_status)
 
@@ -1134,6 +1241,7 @@ def run_stage_checks(
 
     code = -1
     for attempt in range(args.check_retries + 1):
+        report_event(args, "checking", index, "checking")
         check_log = log_dir / f"{name}.check-{attempt + 1}.log"
         code = run_check_script(script, repo, extra_env, check_log)
         if getattr(args, "_telemetry", None) is not None:
@@ -1161,6 +1269,7 @@ def run_stage_checks(
             prompt_copy=prompt_copy,
             exit_code=code,
         )
+        report_event(args, "checking", index, "remediating")
         remediation_log = log_dir / f"{name}.remediation-{attempt + 1}.jsonl"
         print(f"\n== Stage {index} remediation {attempt + 1}: check failed (exit {code}) ==", file=sys.stderr)
         print(f"+ log: {remediation_log}", file=sys.stderr)
@@ -1214,7 +1323,8 @@ def run_stage(
         print(f"+ missing skill paths: {', '.join(missing_skills)}", file=sys.stderr)
 
     if args.dry_run:
-        output_log.write_text(objective)
+        if args.resume_stage is None:
+            output_log.write_text(objective)
         check_script = find_check_script(prompt_path)
         append_manifest(
             manifest,
@@ -1247,11 +1357,11 @@ def run_stage(
     append_manifest(manifest, [f"stage_{index}_terminal_status={terminal}"])
     print(f"stage_terminal_status={terminal}", file=sys.stderr)
     if terminal == "turnFailed":
-        append_status(log_dir, name, terminal, "not-run", getattr(args, "_telemetry", None))
+        append_status(log_dir, name, terminal, "not-run", args)
         print(f"Stopping after stage {index}: turn failed: {turn_error}", file=sys.stderr)
         return 5
     if terminal != "complete":
-        append_status(log_dir, name, terminal, "not-run", getattr(args, "_telemetry", None))
+        append_status(log_dir, name, terminal, "not-run", args)
         print(f"Stopping after stage {index}: goal is {terminal}", file=sys.stderr)
         return 3
 
@@ -1268,7 +1378,7 @@ def run_stage(
         prompt_copy,
         replacements,
     )
-    append_status(log_dir, name, terminal, check_status, getattr(args, "_telemetry", None))
+    append_status(log_dir, name, terminal, check_status, args)
     if check_status == "critical-fail":
         print(
             f"Stopping after stage {index}: verification failed critically after "
@@ -1337,11 +1447,11 @@ def run_resumed_stage(
     append_manifest(manifest, [f"stage_{index}_resume_{attempt}_terminal_status={terminal}"])
     print(f"stage_resume_terminal_status={terminal}", file=sys.stderr)
     if terminal == "turnFailed":
-        append_status(log_dir, resume_name, terminal, "not-run", getattr(args, "_telemetry", None))
+        append_status(log_dir, resume_name, terminal, "not-run", args)
         print(f"Stopping after resumed stage {index}: turn failed: {turn_error}", file=sys.stderr)
         return 5
     if terminal != "complete":
-        append_status(log_dir, resume_name, terminal, "not-run", getattr(args, "_telemetry", None))
+        append_status(log_dir, resume_name, terminal, "not-run", args)
         print(f"Stopping after resumed stage {index}: goal is {terminal}", file=sys.stderr)
         return 3
 
@@ -1359,7 +1469,7 @@ def run_resumed_stage(
         replacements,
         manifest_key_prefix=f"stage_{index}_resume_{attempt}",
     )
-    append_status(log_dir, resume_name, terminal, check_status, getattr(args, "_telemetry", None))
+    append_status(log_dir, resume_name, terminal, check_status, args)
     if check_status == "critical-fail":
         print(
             f"Stopping after resumed stage {index}: verification failed critically after "
@@ -1393,6 +1503,7 @@ def run_audited_stage(
     resuming = args.resume_stage == index and manifest_values.get(f"stage_{index}_thread_id") != ""
 
     def attempt() -> int:
+        report_event(args, "begin", index, "resuming" if resuming else "running")
         return run_resumed_stage(*stage_args, manifest_values) if resuming else run_stage(*stage_args)
 
     access = getattr(args, "_source_access", None)
@@ -1501,16 +1612,30 @@ def main() -> int:
         if missing:
             raise SystemExit("Missing packaged skills: " + ", ".join(missing))
 
-    args._telemetry = load_telemetry(
-        args.telemetry_plugin, log_dir=log_dir, repo=repo, args=args, env=env,
-        codex_bin=codex_bin, hf_model=replacement_value(replacements, "HF_MODEL"),
-    )
+    args._telemetry = args._telemetry_report = args._progress = None
+    if args.dry_run and args.resume_stage is not None:
+        # A factory may rewrite the live run record. Never launch one for a resume preview.
+        args._preview_report = saved_report(log_dir, manifest_values)
+        status = "Resume preview only. No telemetry collected."
+        if args._preview_report is None:
+            status += " No saved progress report available."
+        show_progress(args, status, args._preview_report)
+    else:
+        before = telemetry_revision(log_dir)
+        args._telemetry = load_telemetry(
+            args.telemetry_plugin, log_dir=log_dir, repo=repo, args=args, env=env,
+            codex_bin=codex_bin, hf_model=replacement_value(replacements, "HF_MODEL"),
+        )
+        model = (replacement_value(replacements, "MODEL_NAME") or replacement_value(replacements, "HF_MODEL")
+                 or manifest_values.get("hf_model") or model_dir or "Model bring-up")
+        setup_progress(args, log_dir, model, before)
 
     if args.dry_run:
         client: AppServerClient | None = None
         for index, prompt_path in enumerate(args.prompt_files, start=args.start_index):
             if args.resume_stage is not None and index < args.resume_stage:
                 continue
+            report_event(args, "announce", index)
             code = run_stage(
                 client,  # type: ignore[arg-type]
                 args,
@@ -1523,6 +1648,10 @@ def main() -> int:
             )
             if code != 0:
                 return code
+        print(
+            "Plan validated. No stages executed. To run the reviewed plan, rerun without --dry-run.",
+            file=sys.stderr,
+        )
         return 0
 
     telemetry = args._telemetry
@@ -1556,10 +1685,15 @@ def main() -> int:
                 if args.resume_stage is not None and index < args.resume_stage:
                     continue
                 if telemetry is not None:
+                    # The HTML can stay static after launch. Only the run record must advance each stage.
+                    before["run.json"] = telemetry_revision(log_dir).get("run.json")
                     telemetry.safe_hook("begin_stage", index)
+                    setup_progress(args, log_dir, model, before, stage=index)
+                args._stage_result = ("interrupted", "")
                 code = run_audited_stage(
                     client, args, repo, log_dir, manifest, index, prompt_path, replacements, manifest_values
                 )
+                report_event(args, "result", index, code, *args._stage_result)
                 if telemetry is not None:
                     telemetry.safe_hook("end_stage")
                 if code != 0:
@@ -1568,6 +1702,7 @@ def main() -> int:
 
         run_status = "complete"
     finally:
+        report_event(args, "finish", run_status)
         if telemetry is not None:
             telemetry.safe_hook("end_stage", "interrupted")
             try:

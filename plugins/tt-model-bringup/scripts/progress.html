@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-__REPORT_NONCE__'; base-uri 'none'">
+<!-- Omit the optional head start tag so the policy precedes preview scripts.
+     Live Preview can otherwise reload its entire panel even with page refresh off. -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model bring-up progress</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #101419; --panel: #191f27; --line: #303a47; --muted: #a3afc0;
+  --blue: #9ebfeb; --green: #abd7b2; --amber: #f0cf88; --red: #efa5a5;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: #e8edf4; font: 14px/1.5 system-ui,sans-serif }
+.line { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap }
+header { padding: 17px 30px; border-bottom: 1px solid var(--line); color: var(--muted) }
+header b { color: var(--blue); font-size: 12px; letter-spacing: .1em }
+main { padding: 24px 30px; margin: auto; max-width: 1600px }
+h1 { font-size: 27px; font-weight: 600; margin: 0 }
+#subtitle { color: var(--muted); margin: 8px 0 24px }
+#model { overflow-wrap: anywhere }
+h2 { font-size: 18px; margin: 0 }
+section { margin-top: 24px }
+select, button, .badge { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 7px 11px }
+.badge { display: inline-block; padding: 1px 6px; font-size: 12px; vertical-align: middle; color: var(--muted); overflow-wrap: anywhere }
+#telemetry { color: var(--amber); background: #2a251d; border-left: 3px solid var(--amber); padding: 10px 14px; overflow-wrap: anywhere }
+#meta { display: flex; flex-wrap: wrap; gap: 14px 32px; margin: 16px 0; font-variant-numeric: tabular-nums }
+#meta b, .columns { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .055em; color: var(--muted) }
+#strip { display: flex; gap: 3px; flex-wrap: wrap }
+#strip span { width: 13px; height: 17px; border-radius: 2px; background: var(--line) }
+#strip .done, .bar { background: var(--green) }
+#strip .active { background: var(--blue) }
+#strip .issues { background: var(--red) }
+#strip .skipped { background: var(--muted) }
+.table { margin: 10px 0 16px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden }
+.columns, summary { display: grid; grid-template-columns: minmax(0,2.6fr) minmax(0,1fr) minmax(0,1.3fr) 84px minmax(0,1.3fr); gap: 14px; padding: 11px 14px; align-items: center }
+.columns { background: #1c242d; font-weight: 650 }
+details { border-top: 1px solid var(--line) }
+summary { cursor: pointer; color: var(--blue); overflow-wrap: anywhere }
+summary:hover, details[open] { background: var(--panel) }
+summary::-webkit-details-marker { display: none }
+summary b { font-weight: 500 }
+summary b::before { content: "▸"; margin-right: 8px }
+details[open] summary b::before { content: "▾" }
+summary span { justify-self: start; max-width: 100% }
+.elapsed { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted) }
+.bar { display: block; height: 7px; border-radius: 2px; background: var(--blue) }
+.done .badge, [data-status="complete"] { color: var(--green) }
+.active .goal, [data-status="running"] { color: var(--blue) }
+.issues .badge, #state.warn { color: var(--red) }
+.info, footer { color: var(--muted); font-size: 13px }
+.info { margin: 0 14px 15px 34px; white-space: pre-line; overflow-wrap: anywhere }
+button, select { cursor: pointer }
+@media(max-width: 720px) {
+  main, header { padding: 16px }
+  .columns, summary { grid-template-columns: minmax(0,1fr) 84px 80px; gap: 7px; padding: 10px }
+  .columns .elapsed, summary .elapsed, .distribution, .bar { display: none }
+  .badge { font-size: 11px }
+  .info { margin-left: 14px }
+}
+@media print {
+  select, button { display: none }
+  * { color: black !important; background: white !important }
+  details { break-inside: avoid }
+}
+</style>
+</head>
+<body data-server-no-reload>
+<header class="line"><b>AGENTIC RESEARCH / MODEL BRINGUP</b><span id="updated"></span></header>
+<main>
+  <h1>Agentic model bringup</h1>
+  <p id="subtitle">Run progress, stage checks and measured results.</p>
+  <h2><span id="model"></span> <span class="badge" id="state"></span></h2>
+  <p id="telemetry" role="status"></p>
+  <div id="meta">
+    <div><b>Stages</b><span id="count"></span></div>
+    <div><b>Started</b><span id="started"></span></div>
+    <div><b>Local delivery</b>Local only</div>
+    <div><b>Tokens / cost</b>Not tracked</div>
+  </div>
+  <div id="strip" aria-hidden="true"></div>
+  <section>
+    <div class="line">
+      <h2>Stage progress</h2>
+      <select id="filter" aria-label="Filter stages">
+        <option value="all">All stages</option>
+        <option value="open">Unfinished</option>
+        <option value="done">Completed</option>
+        <option value="issues">Needs attention</option>
+      </select>
+    </div>
+    <div class="table">
+      <div class="columns"><span>Stage</span><span>Goal</span><span>Gate</span><span class="elapsed">Elapsed</span><span class="distribution">Time distribution</span></div>
+      <div id="stages"></div>
+    </div>
+    <p id="empty" hidden>No matching stages.</p>
+  </section>
+  <footer class="line"><span id="note" role="status"></span><button id="print">Print / PDF</button></footer>
+</main>
+<script nonce="__REPORT_NONCE__">
+"use strict";
+const reportNonce = document.currentScript.nonce;
+document.getElementById("print").addEventListener("click", () => window.print());
+const byId = id => document.getElementById(id);
+const initial = __PROGRESS_DATA__;
+let last;
+function filterRows() {
+  const mode = byId("filter").value;
+  let visible = 0;
+  for (const row of byId("stages").children) {
+    row.hidden = mode !== "all" && !row.classList.contains(mode);
+    if (!row.hidden) visible++;
+  }
+  byId("empty").hidden = visible !== 0;
+}
+byId("filter").addEventListener("change", filterRows);
+
+function showProgress(data) {
+  if (data.run !== initial.run) {
+    last.status = "replaced";
+    byId("note").textContent = "A new run is available · Reopen this report";
+    return;
+  }
+  if (JSON.stringify(data) === JSON.stringify(last)) return;
+  const stages = Object.entries(data.stages);
+  const seconds = stage => stage.started ? Math.max(0,
+    Math.floor((Date.parse(stage.ended || data.updated) - Date.parse(stage.started)) / 1000)) : 0;
+  const longest = Math.max(1, ...stages.map(([,stage]) => seconds(stage)));
+  let completed = 0, skipped = 0, warnings = 0;
+  for (const [index, [number, stage]] of stages.entries()) {
+    const done = stage.status === "complete", skip = stage.status === "skipped";
+    const issue = /fail|error/i.test(stage.check) ||
+        !["pending","prior","running","resuming","checking","remediating","complete","skipped"].includes(stage.status);
+    if (done) completed++;
+    if (skip) skipped++;
+    if (issue) warnings++;
+
+    const id = "stage-" + number;
+    let row = byId(id);
+    if (!row) {
+      row = document.createElement("details");
+      row.id = id;
+      row.innerHTML = '<summary><b></b><span class="badge goal"></span><span class="badge gate"></span>' +
+        '<time class="elapsed"></time><i class="bar"></i></summary><div class="info"></div>';
+      byId("stages").append(row);
+      byId("strip").append(document.createElement("span"));
+    }
+    const active = !done && !skip && !issue && stage.started;
+    row.className = (done ? "done" : skip ? "skipped" : "open") + (issue ? " issues" : active ? " active" : "");
+    row.dataset.status = stage.status;
+    const step = byId("strip").children[index];
+    step.className = row.className;
+    step.title = stage.name + " · " + stage.status;
+    row.querySelector("b").textContent = stage.name;
+    row.querySelector(".goal").textContent = stage.status;
+    row.querySelector(".gate").textContent = stage.check || "not-run";
+    const duration = seconds(stage);
+    row.querySelector("time").textContent = !stage.started ? "—" :
+      duration < 60 ? duration + "s" : Math.floor(duration / 60) + "m " + duration % 60 + "s";
+    row.querySelector(".bar").style.width = (100 * duration / longest) + "%";
+    const info = ["Stage " + number + " · " + stage.name];
+    if (stage.started) info.push("Started " + stage.started);
+    if (stage.ended) info.push("Ended " + stage.ended);
+    for (const [label,value] of Object.entries(stage.metrics)) info.push(label + " · " + value);
+    row.querySelector(".info").textContent = info.join("\n");
+  }
+  document.title = data.model + " · Bring-up progress";
+  byId("model").textContent = data.model;
+  byId("telemetry").textContent = data.telemetry || "Local progress only · No telemetry attached";
+  byId("state").textContent = data.status;
+  byId("state").classList.toggle("warn", !!warnings || ["interrupted","stopped"].includes(data.status));
+  byId("updated").textContent = "Updated " + data.updated;
+  byId("count").textContent = completed + " / " + stages.length + " completed" +
+    (skipped ? " · " + skipped + " skipped" : "") + (warnings ? " · " + warnings + " flagged" : "");
+  byId("started").textContent = stages.find(([,stage]) => stage.started)?.[1].started || "—";
+  byId("state").dataset.status = data.status;
+  byId("note").textContent = data.status === "running" ? "Live · Updates every 10 seconds" :
+    data.status === "dry-run" ? "Plan only · No stages executed" : "Snapshot · Automatic updates stopped";
+  last = data;
+  filterRows();
+}
+
+// Only the small local data file changes while this page is open. Keep the
+// same DOM nodes so filters, expanded stages, keyboard focus and scroll survive.
+function schedule(delay = 10000) {
+  if (last.status !== "running") return;
+  setTimeout(() => {
+    const script = document.createElement("script");
+    script.nonce = reportNonce;
+    script.src = "progress-data.js?t=" + Date.now();
+    script.onload = script.onerror = () => { script.remove(); schedule(); };
+    document.head.append(script);
+  }, delay);
+}
+showProgress(initial);
+schedule(0);
+</script>
+</body>
+</html>

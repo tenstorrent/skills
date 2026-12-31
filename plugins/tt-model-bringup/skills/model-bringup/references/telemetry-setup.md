@@ -33,7 +33,7 @@ do not silently substitute or upgrade to the current default plugin.
    ```
 
    Exit 0 prints the accessible repository, clone URL and authentication method. Exit 1 with no output
-   means telemetry is unavailable: continue ordinary bringup silently. Missing
+   means telemetry is unavailable: continue with local progress. Missing
    tools, missing credentials, denied access, network failure and timeout are all
    normal reasons to skip. Do not request access, start login, copy credentials,
    explain private-repository errors to public users, or keep retrying. Probe only
@@ -72,10 +72,9 @@ do not silently substitute or upgrade to the current default plugin.
 4. Verify the plugin is enabled in the worker's inventory. Read its installed
    `skills/model-bringup-telemetry/SKILL.md` directly if it was just installed and
    has not appeared in this agent's initial skill list. Follow that skill, set
-   `TT_BRINGUP_TELEMETRY_ROOT`, and use its `scripts/multigoal` launcher for both the
-   dry run and live run. Preserve every model-bringup goal, replacement and check.
-   Verify local `telemetry/run.json` and `telemetry/progress.html` in the dry run,
-   then report the live report path prominently at startup. Before live launch,
+   `TT_BRINGUP_TELEMETRY_ROOT` for both the dry run and live workflow launcher.
+   If using the integration's `scripts/multigoal` directly, retain the same prompts,
+   replacements, contract options and checks. Before live launch,
    save the exact launcher command, plugin root/version, telemetry arguments and
    environment alongside the run's setup notes or launch wrapper. Record disabled
    telemetry explicitly too. On resume, read and reuse that record; do not assume
@@ -88,3 +87,22 @@ and let the plugin retry uploads. Do not add internal hostnames to this reposito
 Automated telemetry currently supports Codex multigoal runs. Claude agents setting
 up such a run apply this procedure to its Codex worker home; do not claim native
 Claude stage execution has automated collection.
+
+The runner prefers `telemetry/progress.html` when the selected integration creates a
+fresh report and `telemetry/run.json`. It checks the run record again at stage entry.
+If verification fails, share `progress.html` in the log directory and continue.
+Local collection alone does not establish dashboard delivery or full cost coverage.
+
+## Manual progress
+
+For direct stage execution, create the local plan with the workflow launcher's
+`--dry-run --log-dir LOG_DIR` in a fresh directory with `TT_BRINGUP_TELEMETRY_ROOT`
+unset and no `--telemetry-plugin`. Mention that manual stages lack automatic
+accounting. Update the same report at stage entry and after the actual checks.
+
+```bash
+python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status running
+python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status complete --check pass --metric PCC=0.999
+```
+
+Use the actual stage number, outcome and measurements. Omit unavailable metrics.

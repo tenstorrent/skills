@@ -22,9 +22,9 @@ default requires a passing real task-accuracy comparison and an explicit contrac
    files directly.
    For a new Codex multigoal run, follow [automatic telemetry setup](references/telemetry-setup.md):
    use an enabled integration or quietly check access to `tenstorrent/ar-dashboard`
-   and automatically install/use its telemetry plugin when accessible. Continue silently
-   when access is unavailable. Respect explicit opt-outs and retain recorded telemetry
-   on resumes. Select only enabled installations; never search arbitrary cached copies.
+   and automatically install/use its telemetry plugin when accessible.
+   Respect explicit opt-outs and reuse the recorded selection on resume.
+   Select only enabled installations; never search arbitrary cached copies.
 2. Verify `tt-autodebug` is installed **and enabled** in the current host using its plugin inventory.
    This dependency is declared in [dependencies.json](../../dependencies.json). If missing, stop
    and give the appropriate explicit install instruction:
@@ -64,6 +64,14 @@ default requires a passing real task-accuracy comparison and an explicit contrac
    limit) before the first device run of each commit so the evidence SHA is the shipped code;
    server logs over the size limit go in gzipped. Record licensing and commercial-use terms for
    every source, weight, checkpoint, and dataset used during bring-up.
+
+## Progress
+
+At launch, each stage start and resume, share one **Bring-up progress** link and the
+telemetry status. A `--dry-run` is a preview. For an authorized run, execute the
+reviewed plan without `--dry-run`. If collection is off or unverified, explain why,
+flag the gap in automatic token and cost accounting and continue with local HTML
+without asking for approval. For direct execution, use [manual updates](references/telemetry-setup.md#manual-progress).
 
 ## Model-local component reuse
 
@@ -171,9 +179,8 @@ permissions before starting a costly run. The runner defaults to `--approval-pol
 and `--sandbox danger-full-access`; override these for environments that require narrower access.
 It uses the supplied Codex home's authentication and removes ambient OpenAI/Codex API keys.
 
-From the target tt-metal checkout, first perform a no-model dry run. When telemetry
-setup selected an integration, use its launcher instead of the command below; that
-launcher must retain the same prompt files, replacements and checks.
+From the target tt-metal checkout, first perform a no-model dry run with the
+[configured telemetry environment](references/telemetry-setup.md).
 
 ```bash
 python "$TT_MODEL_BRINGUP_ROOT/scripts/text_multigoal.py" \
@@ -189,10 +196,10 @@ binds short workflow skill names to their installed, qualified plugin names and 
 
 For any bring-up using a model contract, the shared runner loads
 `MODEL_DIR/doc/model_contract.json` when present. Use `--bringup-contract <path>` for a
-contract stored elsewhere. CV passes its contract explicitly. Leave `forbidden_read_roots`
-empty for ordinary runs. To exclude an existing port, list its path there; the runner
-[audits each stage's commands](references/model-contract.md#restricted-bring-up) for reads of it
-and restarts a stage once after a read.
+contract stored elsewhere. CV passes its contract explicitly. Leave `paths.forbidden_read_roots`
+empty unless the user explicitly requests a read restriction or a binding rule requires one.
+The runner [audits each stage's commands](references/model-contract.md#restricted-bring-up)
+and restarts a stage once after a forbidden read.
 
 Inspect the expanded prompt copies and manifest under `bringup/artifacts/multigoal-runs/`.
 Remove `--dry-run` to execute the reviewed goals; choose the requested model with `--model` and
@@ -208,7 +215,7 @@ recorded thread and appends attempt logs. Do not restart earlier completed stage
 
 [Startup telemetry setup](references/telemetry-setup.md) automatically installs the
 optional `tenstorrent/ar-dashboard` integration for users whose existing credentials
-can read it. Unavailable access is silent and never blocks bringup. Installation and
+can read it. Keep private access errors out of progress updates. Installation and
 selection happen during agent setup; the runner itself does not install plugins.
 
 The runner accepts `--telemetry-plugin PATH` or `TT_BRINGUP_TELEMETRY_ROOT` for an

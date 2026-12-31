@@ -44,7 +44,7 @@ automatically for matching tasks; you can also ask your agent to make them expli
 | `tt-skills` | The finder: recommends relevant plugins and helps you install them with your approval |
 | `tt-review-skills` | PR and diff review for TTNN, Metalium, LLK, models, serving, multi-chip, trace, precision, testing, and L1 changes |
 | `tt-autodebug` | AutoDebug and AutoTriage investigate code issues and hangs; AutoFix tests hypotheses and repairs the cause |
-| `tt-model-bringup` | TTNN bring-up for text, computer vision, and experimental multimodal/VLA composition, with optional source restrictions. Text retains eleven decoder-to-vLLM benchmark stages. Vision offers functional modules, full-model parity and task metrics, with optional optimization, multichip, serving and benchmarks. Requires `tt-autodebug`. |
+| `tt-model-bringup` | TTNN bring-up for text, computer vision, and experimental multimodal/VLA composition, with optional source restrictions. Each stage links to the telemetry report or a local HTML fallback. Text retains eleven decoder-to-vLLM benchmark stages. Vision offers functional modules, full-model parity and task metrics, with optional optimization, multichip, serving and benchmarks. Requires `tt-autodebug`. |
 | `tt-metal-qb2-model-bringup` | Unattended tt-metal bring-up of a Hugging Face LLM on a QB2 against a time budget, in your session or detached with a watcher: a Claude run that targets decode near the DRAM floor, accuracy against fp32, vLLM serving and card-matched evals (GPQA, SWE-bench, DeepSWE). See [`plugins/tt-metal-qb2-model-bringup/README.md`](plugins/tt-metal-qb2-model-bringup/README.md) |
 | `tt-debug-tools` | Drive the Tenstorrent debug tools and read their output: tt-triage, dprint, watcher, asserts, etc. See [`plugins/tt-debug-tools/README.md`](plugins/tt-debug-tools/README.md) |
 | `tt-buddy` | A coding agent with Tenstorrent operating principles: takes notes all the time, learns when needed, keeps the diff minimal. Device runs need [`tt-device-mcp`](https://github.com/tenstorrent/tt-device-mcp). See [`plugins/tt-buddy/README.md`](plugins/tt-buddy/README.md) |
@@ -91,10 +91,15 @@ The stage skills support Codex and Claude Code; automated multi-goal execution u
 See the [Agentic Research guide](docs/agentic-research/getting-started.md#model-bring-up) for how to
 run a bring-up, and [startup and stage orchestration](plugins/tt-model-bringup/skills/model-bringup/SKILL.md)
 for detailed setup, dry-run, and resume instructions.
+
+At launch, each stage start and resume, the agent shares one **Bring-up progress**
+link and the telemetry status. If telemetry is off or unverified, the agent warns
+about the gap in token and cost accounting and continues automatically with a local
+HTML report. This report requires no server or extra plugin.
+
 For new Codex multigoal runs, model-bringup automatically installs and uses the telemetry
 plugin from `tenstorrent/ar-dashboard` when the execution host's existing credentials can
-read that repository. Users without access continue silently, without login prompts or
-an extra dependency. Explicit opt-outs and disabled integrations are respected. The
+read that repository. Explicit opt-outs and disabled integrations are respected. The
 [setup instructions](plugins/tt-model-bringup/skills/model-bringup/references/telemetry-setup.md)
 connect the installed plugin through [generic lifecycle hooks](plugins/tt-model-bringup/telemetry-hooks.md);
 dashboard endpoints and upload code stay in the private plugin.
