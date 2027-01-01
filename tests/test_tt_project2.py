@@ -1081,6 +1081,8 @@ def test_turn_cost_is_the_rise_of_the_session_bill():
     assert cost == 0.23
     cost, _ = daemon.turn_cost({**bill, "est": 0.4}, "s1", 3.36)       # a killed turn was counted at $0.40 already
     assert cost == 0.6
+    cost, high = daemon.turn_cost({**bill, "est": 3.0}, "s1", 3.36)    # counted $2 too high: the next bills make up for it
+    assert cost == 0 and daemon.turn_cost(high, "s1", 4.36)[0] == 0 and daemon.turn_cost(high, "s1", 5.86)[0] == 0.5
     assert daemon.turn_cost(bill, "s2", 0.5)[0] == 0.5                 # a new session starts from nothing
     assert daemon.turn_cost(bill, "s1", 0.3)[0] == 0.3                 # the count began again: no negative cost
     assert daemon.turn_cost({**bill, "total": 2.3600004}, "s1", 2.36)[0] == 0        # less by a rounding only: it did not

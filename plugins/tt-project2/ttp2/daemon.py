@@ -215,11 +215,11 @@ def reap(name: str, cfg: dict) -> None:
 
 def turn_cost(bill: dict | None, sid: str, total: float) -> tuple[float, dict]:
     """The Claude CLI prints the session's total so far. A turn costs the rise since the last bill, less the estimates already counted
-    for turns that printed none (the next bill includes them). Returns the turn's cost and the new bill state."""
+    for turns that printed none (the next bills include them: what was counted too high comes off those). Returns the turn's cost and the new bill state."""
     if not bill or bill.get("session") != sid:
         bill = {"total": 0.0, "est": 0.0}
     rise = total - bill["total"] if total >= bill["total"] - 0.0001 else total      # a lower total: the count began again (less by a rounding: not)
-    return round(max(0.0, rise - bill["est"]), 4), {"session": sid, "total": total, "est": 0.0}
+    return round(max(0.0, rise - bill["est"]), 4), {"session": sid, "total": total, "est": round(max(0.0, bill["est"] - rise), 4) if total >= bill["total"] else 0.0}
 
 
 def version(asked: str | None, bill: dict, models: dict) -> str:
