@@ -505,7 +505,7 @@ def job(key, cmd: str, cwd: str, timeout: int = 120, env: dict | None = None, ta
     out.seek(0)
     text = out.read(4_000_000).decode(errors="replace")
     out.close()
-    return (124, f"the check ran over {limit} s and was stopped") if p.returncode is None else (p.returncode, text)
+    return None if key[2] == "wait" and cmd not in p.args else (124, f"the check ran over {limit} s and was stopped") if p.returncode is None else (p.returncode, text)     # not an earlier wait's
 
 
 def run_waits(name: str, cfg: dict) -> None:
@@ -535,12 +535,12 @@ def run_waits(name: str, cfg: dict) -> None:
                 jev = (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev") and time.time() >= screen.REST["jev"]     # a hosted judge is slower: asked less often
                 every, blind = max(30, w.get("every", 60)) * (1 if jev or not w.get("when") else 5), verdict == "blind"
                 since, n = (w.get("since", now), w.get("told", 0)) if verdict == (w.get("was") or "wait") and (blind or seen == w.get("seen")) else (now, 0)
-                tell = now - since >= (1500 if blind else 14400) * 2 ** n           # not a word more often: each is a turn
+                tell = now - since >= (1500 * 2 ** n if blind else 14400 * 6 ** n)          # unchanged: after 4 h, then a day. Each is a turn
                 with store.agent(name, who) as b:
                     if b.get("wait"):
                         b["wait"].update(next=now + min(every, 300), seen=seen, was=None if why.startswith("no judge") and not blind else verdict, since=since, told=n + tell, last=out[-800:])
                 if tell:
-                    what, then = ("reached nothing", "mend the way there or look another way") if blind else ("printed the same", "see that it can still happen")
+                    what, then = ("reached nothing", "mend the way there or look another way") if blind else ("printed the same", "see that it can still happen (begun anew? Add `# run 2` to --cmd)")
                     with store.on(w.get("job")):
                         deliver(name, who, f"Wait {'broken' if blind else 'unchanged'}: {w['note']}. Its check has {what} for {store.fmt_age(now - since)}: {then}; "
                                 f"the wait stays set.\nCheck: {w['cmd']}\nOutput:\n{out[-800:]}")

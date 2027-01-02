@@ -133,7 +133,7 @@ that passed). It ends with one line:
 |---|---|
 | `STATE: done - ...` | tells the coordinator; with its next turn only, if the stream was done before and only other streams woke it, and the judge finds nothing to act on |
 | `STATE: blocked - ...` | tells the coordinator |
-| `STATE: waiting - ...` | wakes the stream when its `ttp2 wait` check passes, its PR changes, an ask is answered or the time is up. A wait with nothing set to end it is ended after 30 minutes, then at doubling gaps up to a day. A check that reaches nothing (ssh, tunnel, host key) wakes it within 30 minutes; one that prints the same for 4 hours, too: is the job still there? `ttp2 wait --minutes` over 30 for something that runs is refused: it needs a `--cmd` |
+| `STATE: waiting - ...` | wakes the stream when its `ttp2 wait` check passes, its PR changes, an ask is answered or the time is up. A wait with nothing set to end it is ended after 30 minutes, then at doubling gaps up to a day. A check that reaches nothing (ssh, tunnel, host key) wakes it within 30 minutes; one that prints the same for 4 hours, too, and again after a day, also when the same wait was set again before it ended: is the job still there? `ttp2 wait --minutes` over 30 for something that runs is refused: it needs a `--cmd` |
 | `STATE: working - ...` | continues it at once, eight times at most, then tells the coordinator it is spinning |
 | none | tells the coordinator |
 

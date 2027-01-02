@@ -299,8 +299,7 @@ def cmd_stream(a):
         cwd = os.path.abspath(os.path.expanduser(a.cwd)) if a.cwd else cfg["root"]
         if a.worktree:
             cwd = str(store.home() / "wt" / name / a.name)
-            if (r := subprocess.run(["git", "-C", cfg["root"], "worktree", "add", "-b", a.branch or f"ttp2/{a.name}", cwd]
-                                    + ([a.base] if a.base else []), capture_output=True, text=True)).returncode != 0:
+            if (r := links.git(cfg["root"], "worktree", "add", "-b", a.branch or f"ttp2/{a.name}", cwd, *([a.base] if a.base else []))).returncode != 0:
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
         store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind or "work", **spec,
             "class": a.klass, "cwd": cwd, "session": str(uuid.uuid4()), "started": False, "status": "idle", "created": store.now(),
@@ -393,8 +392,9 @@ def cmd_wait(a):
         die("this waits by the clock for something that runs: if it ends or dies early, nobody sees it. Give --cmd that prints its state and --when; if none can show it, write \"no command can show it\" in the note")
     items = tie(name, WHO, a.item, "wait")
     with store.agent(name, WHO) as ag:
-        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": (every := min(max(30, a.every), 300)), "next": 0, "deadline": store.now() + minutes * 60, "note": note, "items": items,
-                                              "job": store.job() if a.cmd or WHO != "coordinator" else []} | ({"when": a.when} if a.when else {})
+        same = (old := ag.get("wait")) and old.get("was") != "blind" and (old.get("cmd"), old.get("when")) == (a.cmd, a.when or None)     # its clock goes on
+        ag["wait"] = {"cmd": a.cmd, "every": (every := min(max(30, a.every), 300)), "next": 0, "deadline": store.now() + minutes * 60, "note": note, "items": items,
+                      "job": store.job() if a.cmd or WHO != "coordinator" else []} | ({"when": a.when} if a.when else {}) | {k: old[k] for k in ("seen", "was", "since", "told") if same and k in old}
     print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken " + (f"when the output of `{a.cmd}` shows that {a.when}, "
           f"or that it broke (read by a judge every {every} s when it changed), or after {minutes:g} min." if a.when else
           f"when `{a.cmd}` exits 0 (checked every {every} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min.")

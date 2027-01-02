@@ -2801,12 +2801,29 @@ def test_a_wait_whose_check_reaches_nothing_or_never_changes_wakes_its_agent(hom
     assert not after(239, "step 4", 0)
     got = after(7, "step 4", 0)                                         # it looks every 5 minutes at the longest
     assert len(got) == 1 and "Wait unchanged: the soak. Its check has printed the same for 4" in got[0]
+    wait()
+    assert len(after(247, "down", 1)) == 1
+    set_again = lambda cmd: run_cli("wait", "--cmd", cmd, "--minutes", "1440", "--note", "the soak, still", who="s") and agent("s")["wait"] | {"deadline": clock[0] + 9e6}   # noqa: E731
+    store.write_json(store.agent_path("p", "s"), agent("s") | {"wait": set_again("ssh b tail log")})
+    assert not after(1180, "down", 1) and len(after(20, "down", 1)) == 1        # once more after a day, also when the same wait was set again
+    store.write_json(store.agent_path("p", "s"), agent("s") | {"wait": set_again("ssh b uptime")})
+    assert len(after(247, "down", 1)) == 1                              # another check starts afresh
+    wait(was="blind", told=3, since=1, cmd="ssh b tail log")
+    assert "told" not in set_again("ssh b tail log")                    # so does one that reached nothing: was it mended?
     monkeypatch.setattr(screen, "ask", lambda *_a, **_k: judged.append(1) or (None, {"errs": []}))
     wait(when="the soak ended")
     got = after(246, "step 5", 0)                                       # no judge answers: it is asked again each time, and the same output still counts
     assert len(got) == 1 and "Wait unchanged" in got[0] and len(judged) > 40
     wait()
     assert after(1, "anything", 0)[0].startswith("Wait passed: the soak") and not agent("s")["wait"] and not judged
+
+
+def test_a_new_wait_never_gets_the_result_of_the_check_before(home):
+    key = ("p", "s", "wait")
+    assert daemon.job(key, "echo old", str(home)) is None
+    while (got := daemon.job(key, "echo new", str(home))) is None:
+        time.sleep(0.02)
+    assert got == (0, "new\n")
 
 
 def test_a_clock_is_refused_for_what_a_check_can_show(home, monkeypatch):
