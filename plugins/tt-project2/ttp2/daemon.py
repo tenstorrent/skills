@@ -485,11 +485,11 @@ _jobs: dict = {}      # (project, who, what) -> Popen of a model-free check
 
 
 def job(key, cmd: str, cwd: str, timeout: int = 120, env: dict | None = None, tasks: int = 64, memory: str = "2%"):
-    """Run a shell check without blocking the loop: gh through our shim, ttp2 as the agent, never as the user. Returns None while it runs, then (code, output)."""
+    """Run a check, in the shell the agents write for, without blocking the loop: gh through our shim, ttp2 as the agent, never as the user. Returns None while it runs, then (code, output)."""
     if (j := _jobs.get(key)) is None:
         out = tempfile.TemporaryFile()        # a file, not a pipe: a long output must not block the check
         env = env or {**{k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}, "PATH": store.tool_path(), "TTP2_PROJECT": key[0], "TTP2_WHO": key[1]}
-        argv, unit = store.scoped(["/bin/sh", "-c", cmd], ("check", os.getpid(), time.time_ns()), tasks, memory)
+        argv, unit = store.scoped(["bash", "-c", cmd], ("check", os.getpid(), time.time_ns()), tasks, memory)
         with contextlib.suppress(OSError):    # it could not fork: tried again next loop
             _jobs[key] = (subprocess.Popen(argv, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL, stdout=out,
                                            stderr=subprocess.STDOUT, env=env, start_new_session=True), store.now(), timeout, out, unit)

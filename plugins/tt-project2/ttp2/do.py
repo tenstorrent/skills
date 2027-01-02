@@ -89,7 +89,7 @@ def nohw(t: dict, argv: list, limit: int, text: str = "", env: dict | None = Non
 
 
 def sh(t: dict, cmd: str, limit: int = 900) -> tuple[int, str]:
-    code, out, err = nohw(t, ["/bin/sh", "-c", cmd], limit)
+    code, out, err = nohw(t, ["bash", "-c", cmd], limit)
     return code, f"{out}{err}".rstrip()
 
 

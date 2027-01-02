@@ -3569,7 +3569,7 @@ def test_an_ask_settled_elsewhere_is_closed_with_a_reason_and_is_a_yes_only_in_t
     assert "> Outcome: closed with no answer from the user: replaced by https://x/5" in got and "> Outcome: no answer came, the recommendation was taken." in got
     assert run_cli("ask", "Roll f201 now?", "--default", "yes", "--harm", who="s").returncode == 0
     assert run_cli("stream", "new", "user", "wait", "--engine", "claude", who="s").returncode != 0                         # no stream is called user
-    while (got := daemon.job(("p", "s", "wait"), 'echo "$TTP2_PROJECT/$TTP2_WHO"', str(home))) is None:                    # nor does its check speak as one
+    while (got := daemon.job(("p", "s", "wait"), '[[ a == a* ]] && echo "$TTP2_PROJECT/$TTP2_WHO"', str(home))) is None:                    # nor does its check speak as one
         time.sleep(0.05)
     assert got[1].strip() == "p/s"
     row = store.chat("p", "user", "say", "yes, but only f201")
